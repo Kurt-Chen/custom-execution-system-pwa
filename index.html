@@ -84932,7 +84932,7 @@
       font-weight: 600;
     }
 
-    /* 本周目标卡：进度条与任务列表之间；本周目标（最多3行）/ 完成标准（不限行），操作同任务卡 */
+    /* 本周目标卡：进度条与任务列表之间；本周目标（最多2行）/ 完成标准（不限行），操作同任务卡 */
     #anniversaryModule .tw020-week-goal-card {
       margin: 4px 2px 4px;
       padding: 5px 10px;
@@ -84970,10 +84970,32 @@
       gap: 0;
     }
 
+    #anniversaryModule .tw020-week-goal-prefix {
+      flex: 0 0 auto;
+      font-size: 14px;
+      font-weight: 700;
+      color: #1e3a8a;
+      line-height: 1.4;
+      white-space: nowrap;
+      margin-right: 2px;
+    }
+
+    #anniversaryModule .tw020-week-goal-prefix--bullet {
+      min-width: 0.9em;
+      text-align: center;
+    }
+
+    #anniversaryModule .tw020-week-goal-add-row {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      min-height: 21px;
+      padding-right: 0;
+    }
+
     #anniversaryModule .tw020-week-goal-add-btn {
-      align-self: flex-start;
       margin: 0;
-      padding: 0 2px;
+      padding: 0 4px;
       border: none;
       background: transparent;
       color: #2563eb;
@@ -156682,8 +156704,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       mod.review = normalizeAnniversaryTwReviewShape(mod.review);
     }
 
-    /** 本周目标最多行数（首行 + 可再新增两行） */
-    const ANNIVERSARY_WEEK_GOAL_MAX_LINES = 3;
+    /** 本周目标最多行数（首行 + 可再新增一行） */
+    const ANNIVERSARY_WEEK_GOAL_MAX_LINES = 2;
 
     /** 兼容旧版 weekGoals[周]=string | {goal,criteria} → { goals[], criteria[] } */
     function normalizeAnniversaryWeekGoalEntry(raw) {
@@ -219030,7 +219052,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
     }
 
-    /** 新增一行；本周目标最多 3 行，完成标准不限 */
+    /** 新增一行；本周目标最多 2 行，完成标准不限 */
     function addAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind) {
       if (kind !== "goal" && kind !== "criteria") return;
       if (typeof normalizeAnniversaryTwModuleStateByKey === "function") {
@@ -219046,7 +219068,11 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const list = entry[listKey].slice();
       /* UI 无数据时仍展示 1 个空槽；新增 = 在可见行基础上再加一行 */
       if (!list.length) list.push("");
-      if (kind === "goal" && list.length >= ANNIVERSARY_WEEK_GOAL_MAX_LINES) return;
+      if (kind === "goal" && list.length >= ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
+        /* 已满额：强制重绘，确保「+ 新增一行」不再出现 */
+        rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
+        return;
+      }
       list.push("");
       if (kind === "goal" && list.length > ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
         list.length = ANNIVERSARY_WEEK_GOAL_MAX_LINES;
@@ -219063,9 +219089,19 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         typeof anniversaryTwSuffixFromModuleKey === "function"
           ? anniversaryTwSuffixFromModuleKey(moduleKey)
           : "020";
+      let old = null;
       const weekBody = document.getElementById("anniversary" + suffix + "WeekBody-" + weekNum);
-      if (!weekBody) return;
-      const old = weekBody.querySelector(".tw020-week-goal-card");
+      if (weekBody) old = weekBody.querySelector(".tw020-week-goal-card");
+      if (!old) {
+        const li = document.querySelector(
+          '#anniversaryModule [data-module="' +
+            String(moduleKey) +
+            '"][data-tw-week="' +
+            String(weekNum) +
+            '"]'
+        );
+        if (li) old = li.querySelector(".tw020-week-goal-card");
+      }
       if (!old) return;
       old.replaceWith(createAnniversaryTwWeekGoalRow(moduleKey, weekNum));
     }
@@ -219098,6 +219134,15 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           label.style.minWidth = "5em";
           label.style.display = "inline-block";
         }
+        const prefix = document.createElement("span");
+        prefix.className = "tw020-week-goal-prefix";
+        if (kind === "goal") {
+          prefix.textContent = index + 1 + ".";
+        } else {
+          prefix.className += " tw020-week-goal-prefix--bullet";
+          prefix.textContent = "•";
+          prefix.setAttribute("aria-hidden", "true");
+        }
         const inp = document.createElement("input");
         inp.type = "text";
         inp.className = "tw020-week-goal-input";
@@ -219108,6 +219153,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           "第" + weekNum + "周" + labelText + (index > 0 ? " " + (index + 1) : "")
         );
         main.appendChild(label);
+        main.appendChild(prefix);
         main.appendChild(inp);
         field.appendChild(main);
         appendAnniversaryManualActionsWrap(field, {
@@ -219129,26 +219175,30 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
 
       function appendAddBtn(sectionEl, kind, labelText, currentCount) {
+        /* 本周目标满 2 行：完全不渲染「+ 新增一行」 */
+        if (kind === "goal" && currentCount >= ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
+          return;
+        }
+        const row = document.createElement("div");
+        row.className = "tw020-week-goal-add-row";
+        row.setAttribute("data-week-goal-add-kind", kind);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "tw020-week-goal-add-btn";
         btn.textContent = "+ 新增一行";
         btn.setAttribute("aria-label", "新增" + labelText + "一行");
-        if (kind === "goal" && currentCount >= ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
-          btn.disabled = true;
-          btn.hidden = true;
-        }
         btn.addEventListener("click", function (ev) {
           ev.preventDefault();
           ev.stopPropagation();
           addAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind);
         });
-        sectionEl.appendChild(btn);
+        row.appendChild(btn);
+        sectionEl.appendChild(row);
       }
 
       const goalSection = document.createElement("div");
       goalSection.className = "tw020-week-goal-section";
-      const goalLines = linesForUi(entry.goals);
+      const goalLines = linesForUi(entry.goals).slice(0, ANNIVERSARY_WEEK_GOAL_MAX_LINES);
       goalLines.forEach(function (line, i) {
         appendGoalField(goalSection, "goal", i, "本周目标", "本周目标（一句话）", line);
       });
