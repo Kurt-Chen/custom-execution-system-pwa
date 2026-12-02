@@ -18740,6 +18740,17 @@
       color: var(--sikao-week-criteria-text);
     }
 
+    /* 未填写：与右侧编辑器空态对齐，避免把「参照公式」误当成已同步正文 */
+    .today-sikao-anniv-goals-overlay__week-item--empty .today-sikao-anniv-goals-overlay__week-item-text {
+      color: #94a3b8;
+      font-weight: 500;
+      font-style: normal;
+    }
+
+    .today-sikao-anniv-goals-overlay__week-formula {
+      opacity: 0.85;
+    }
+
     /* 本周目标区与完成标准标题之间：1px 浅蓝细分隔（复用既有 sep 节点，不增 DOM） */
     .today-sikao-anniv-goals-overlay__week-sep {
       height: 1px;
@@ -120747,7 +120758,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202h";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202i";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -133551,6 +133562,31 @@
           Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
         }
       } catch (_forgeKick) {}
+      try {
+        if (typeof flushAliyunDoneRealQueue === "function") {
+          Promise.resolve(flushAliyunDoneRealQueue()).catch(function () {});
+        }
+      } catch (_doneKick) {}
+      try {
+        if (typeof flushAliyunHabitRealQueue === "function") {
+          Promise.resolve(flushAliyunHabitRealQueue()).catch(function () {});
+        }
+      } catch (_habitKick) {}
+      try {
+        if (typeof flushAliyunGoalsRealQueue === "function") {
+          Promise.resolve(flushAliyunGoalsRealQueue()).catch(function () {});
+        }
+      } catch (_goalsKick) {}
+      try {
+        if (typeof flushAliyunAmbRealQueue === "function") {
+          Promise.resolve(flushAliyunAmbRealQueue()).catch(function () {});
+        }
+      } catch (_ambKick) {}
+      try {
+        if (typeof flushAliyunRule100RealQueue === "function") {
+          Promise.resolve(flushAliyunRule100RealQueue()).catch(function () {});
+        }
+      } catch (_r100Kick) {}
     }
 
     /** 首拉已结算（成功/跳过/失败均可）：打开上传门闩并冲刷挂起队列 */
@@ -135491,7 +135527,11 @@
      */
     let aliyunSyncPrimaryBadgeSyncingWatchTimer = null;
     let aliyunSyncPrimaryBadgeSyncingWatchStartedAt = 0;
+    /** 本轮蓝标连续起点；keep-syncing 不得清零，否则 pending 会死循环「同步中」 */
+    let aliyunSyncPrimaryBadgeSyncingEpochStartedAt = 0;
     const ALIYUN_SYNC_PRIMARY_BADGE_SYNCING_MAX_MS = 45000;
+    /** pending-only（无实际 POST）超过此时长 → 踢队列并改「同步异常」，避免分钟级假同步 */
+    const ALIYUN_SYNC_PRIMARY_BADGE_PENDING_ONLY_ESCALATE_MS = 120000;
 
     function clearAliyunSyncPrimaryBadgeSyncingWatchdog() {
       if (aliyunSyncPrimaryBadgeSyncingWatchTimer) {
@@ -135499,11 +135539,15 @@
         aliyunSyncPrimaryBadgeSyncingWatchTimer = null;
       }
       aliyunSyncPrimaryBadgeSyncingWatchStartedAt = 0;
+      aliyunSyncPrimaryBadgeSyncingEpochStartedAt = 0;
     }
 
     function armAliyunSyncPrimaryBadgeSyncingWatchdog() {
       if (!aliyunSyncPrimaryBadgeSyncingWatchStartedAt) {
         aliyunSyncPrimaryBadgeSyncingWatchStartedAt = Date.now();
+      }
+      if (!aliyunSyncPrimaryBadgeSyncingEpochStartedAt) {
+        aliyunSyncPrimaryBadgeSyncingEpochStartedAt = Date.now();
       }
       if (aliyunSyncPrimaryBadgeSyncingWatchTimer) {
         clearTimeout(aliyunSyncPrimaryBadgeSyncingWatchTimer);
@@ -135530,7 +135574,24 @@
           const bumpPending =
             typeof isAliyunDoneDomainsMetaBumpPending === "function" &&
             isAliyunDoneDomainsMetaBumpPending();
+          let anyActiveFlush = false;
+          try {
+            const ids = ALIYUN_SYNC_PRIMARY_DOMAIN_IDS_FOR_FLUSH || [];
+            for (let ai = 0; ai < ids.length; ai++) {
+              if (
+                typeof aliyunSyncPrimaryDomainActivelyFlushing === "function" &&
+                aliyunSyncPrimaryDomainActivelyFlushing(ids[ai])
+              ) {
+                anyActiveFlush = true;
+                break;
+              }
+            }
+          } catch (_afScan) {
+            anyActiveFlush = true;
+          }
           const lived = Date.now() - (aliyunSyncPrimaryBadgeSyncingWatchStartedAt || Date.now());
+          const epochLived =
+            Date.now() - (aliyunSyncPrimaryBadgeSyncingEpochStartedAt || Date.now());
           if (
             (stillPull || stillFlush || bumpPending) &&
             lived < ALIYUN_SYNC_PRIMARY_BADGE_SYNCING_MAX_MS
@@ -135540,18 +135601,49 @@
           }
           /*
            * P0：超时后若本地仍在上传 / Done meta bump 未完成，禁止刷成「已同步」。
-           * 仅重置计时并保持蓝标，后台队列继续跑（避免截图级绿标误导）。
+           * pending-only（有 pendingReason / 队列但无实际 POST）不可无限重置计时，
+           * 否则角标会分钟级卡在「同步中…」；超时后踢挂起队列并升为同步异常。
            */
           if (stillPull || stillFlush || bumpPending) {
+            const pendingOnly =
+              stillFlush && !stillPull && !bumpPending && !anyActiveFlush;
+            if (
+              pendingOnly &&
+              epochLived >= ALIYUN_SYNC_PRIMARY_BADGE_PENDING_ONLY_ESCALATE_MS
+            ) {
+              try {
+                if (typeof aliyunSyncPrimaryKickDeferredFlushesAfterGateOpen === "function") {
+                  aliyunSyncPrimaryKickDeferredFlushesAfterGateOpen();
+                }
+              } catch (_kickPend) {}
+              try {
+                console.warn(
+                  "[aliyun-sync-primary] badge syncing watchdog escalate pending-only",
+                  { epochLivedMs: epochLived, livedMs: lived }
+                );
+              } catch (_cEsc) {}
+              clearAliyunSyncPrimaryBadgeSyncingWatchdog();
+              cloudSyncLastErrorMsg =
+                "上传队列长时间未完成（pending-only）；已重试踢刷，请查 __aliyunSyncPrimaryDebugSnapshot()";
+              setCloudSyncStatus("同步异常", "status-error");
+              return;
+            }
             try {
               console.warn("[aliyun-sync-primary] badge syncing watchdog keep-syncing", {
                 stillPull: stillPull,
                 stillFlush: stillFlush,
                 bumpPending: bumpPending,
-                livedMs: lived
+                anyActiveFlush: anyActiveFlush,
+                pendingOnly: pendingOnly,
+                livedMs: lived,
+                epochLivedMs: epochLived
               });
             } catch (_cKeep) {}
+            /* 有真实 POST / 拉取时重置短窗；pending-only 保留 epoch，避免假同步死循环 */
             aliyunSyncPrimaryBadgeSyncingWatchStartedAt = Date.now();
+            if (!pendingOnly) {
+              aliyunSyncPrimaryBadgeSyncingEpochStartedAt = Date.now();
+            }
             setCloudSyncStatus("同步中…", "status-syncing");
             armAliyunSyncPrimaryBadgeSyncingWatchdog();
             return;
@@ -136645,6 +136737,31 @@
         } catch (_ls) {
           lastSeen = null;
         }
+        const flushBusy = {};
+        const activeFlush = {};
+        const pending = {};
+        try {
+          const ids = ALIYUN_SYNC_PRIMARY_DOMAIN_IDS_FOR_FLUSH || [];
+          for (let i = 0; i < ids.length; i++) {
+            const id = ids[i];
+            flushBusy[id] =
+              typeof aliyunSyncPrimaryDomainFlushBusy === "function"
+                ? !!aliyunSyncPrimaryDomainFlushBusy(id)
+                : null;
+            activeFlush[id] =
+              typeof aliyunSyncPrimaryDomainActivelyFlushing === "function"
+                ? !!aliyunSyncPrimaryDomainActivelyFlushing(id)
+                : null;
+          }
+        } catch (_fb) {}
+        try {
+          pending.lists = String(aliyunListsRealPendingReason || "") || null;
+          pending.goals = String(aliyunGoalsRealPendingReason || "") || null;
+          pending.amb = String(aliyunAmbRealPendingReason || "") || null;
+          pending.rule100 = String(aliyunRule100RealPendingReason || "") || null;
+          pending.annivQueue =
+            Array.isArray(aliyunAnnivRealQueue) ? aliyunAnnivRealQueue.length : null;
+        } catch (_pend) {}
         return {
           at: Date.now(),
           cache: typeof APP_CACHE_NAME_FOR_BADGE !== "undefined" ? APP_CACHE_NAME_FOR_BADGE : "",
@@ -136661,6 +136778,14 @@
             typeof getCloudSyncLastSuccessAt === "function" ? getCloudSyncLastSuccessAt() : 0,
           machineStatus: String(cloudSyncMachineStatus || ""),
           lastError: String(cloudSyncLastErrorMsg || ""),
+          uploadGateOpen:
+            typeof isAliyunSyncPrimaryUploadGateOpen === "function"
+              ? !!isAliyunSyncPrimaryUploadGateOpen()
+              : null,
+          initialPullSettled: !!aliyunSyncPrimaryInitialPullSettled,
+          flushBusy: flushBusy,
+          activeFlush: activeFlush,
+          pending: pending,
           domainsLastSeen: lastSeen,
           domainsSafetyFullAt: Number(aliyunDomainsMetaLastSafetyFullAt) || 0,
           metaGateOn:
@@ -136670,7 +136795,70 @@
           bootPullReport:
             typeof window !== "undefined" && window.__aliyunSyncPrimaryBootPullReport
               ? window.__aliyunSyncPrimaryBootPullReport
+              : null,
+          weekGoals:
+            typeof window.__diagAnniversaryWeekGoalsSnapshot === "function"
+              ? window.__diagAnniversaryWeekGoalsSnapshot()
               : null
+        };
+      };
+
+      /** 周目标诊断：当前周模块/key、state 值、浮窗 payload、编辑器同源入口（无密钥） */
+      window.__diagAnniversaryWeekGoalsSnapshot = function () {
+        const now = new Date();
+        const dateKey =
+          typeof formatDateInputValue === "function"
+            ? formatDateInputValue(now)
+            : "";
+        const target =
+          typeof resolveAnniversaryTwJumpTargetForDate === "function"
+            ? resolveAnniversaryTwJumpTargetForDate(dateKey)
+            : null;
+        const moduleKey = target && target.moduleKey ? String(target.moduleKey) : "";
+        const weekNum = target && target.weekNum != null ? Math.floor(Number(target.weekNum)) : null;
+        const sk =
+          moduleKey && typeof anniversaryTwStateKeyFromModuleKey === "function"
+            ? anniversaryTwStateKeyFromModuleKey(moduleKey)
+            : "";
+        const mod = sk && state && state[sk] && typeof state[sk] === "object" ? state[sk] : null;
+        const rawMap = mod && mod.weekGoals && typeof mod.weekGoals === "object" ? mod.weekGoals : {};
+        const rawEntry =
+          weekNum != null && Object.prototype.hasOwnProperty.call(rawMap, String(weekNum))
+            ? rawMap[String(weekNum)]
+            : null;
+        const entry =
+          moduleKey && weekNum != null && typeof getAnniversaryTwWeekGoalEntry === "function"
+            ? getAnniversaryTwWeekGoalEntry(moduleKey, weekNum)
+            : { goals: [], criteria: [] };
+        const overlayPayload =
+          typeof getTodaySikaoWeekGoalsOverlayPayload === "function"
+            ? getTodaySikaoWeekGoalsOverlayPayload(now)
+            : null;
+        const overlayFp =
+          typeof getTodaySikaoWeekGoalsOverlayFingerprint === "function"
+            ? getTodaySikaoWeekGoalsOverlayFingerprint(now)
+            : "";
+        return {
+          at: Date.now(),
+          dateKey: dateKey,
+          moduleKey: moduleKey || null,
+          weekNum: weekNum,
+          stateKey: sk || null,
+          weekGoalKeys: Object.keys(rawMap),
+          rawEntry: rawEntry,
+          editorEntry: entry,
+          overlayPayload: overlayPayload
+            ? {
+                moduleKey: overlayPayload.moduleKey,
+                weekNum: overlayPayload.weekNum,
+                goals: overlayPayload.goals,
+                criteria: overlayPayload.criteria,
+                rangeText: overlayPayload.rangeText
+              }
+            : null,
+          overlayFingerprint: overlayFp,
+          note:
+            "浮窗标题旁「参照·…」是写死公式，不是 weekGoals；正文以 editorEntry/overlayPayload.goals|criteria 为准"
         };
       };
       /**
@@ -151807,7 +151995,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         snap.versions.codeMatchesCaches =
           !!snap.versions.badgeCache &&
           snap.versions.badgeCache === snap.versions.swScriptCacheName;
-        snap.versions.expectedBadge = "exec-system-pwa-v20261202h";
+        snap.versions.expectedBadge = "exec-system-pwa-v20261202i";
         snap.versions.isExpectedBuild =
           snap.versions.badgeCache === snap.versions.expectedBadge &&
           snap.versions.swScriptCacheName === snap.versions.expectedBadge;
@@ -215654,7 +215842,26 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
 
       function appendItems(parent, lines, itemClass, markerKind) {
         const useBullet = markerKind === "bullet";
-        for (let i = 0; i < lines.length; i++) {
+        const arr = Array.isArray(lines) ? lines : [];
+        if (!arr.length) {
+          const item = document.createElement("div");
+          item.className =
+            "today-sikao-anniv-goals-overlay__week-item " +
+            itemClass +
+            " today-sikao-anniv-goals-overlay__week-item--empty";
+          const idx = document.createElement("span");
+          idx.className = "today-sikao-anniv-goals-overlay__week-item-idx";
+          idx.textContent = useBullet ? "•" : formatTodaySikaoWeekCircledIndex(0);
+          idx.setAttribute("aria-hidden", "true");
+          const tx = document.createElement("span");
+          tx.className = "today-sikao-anniv-goals-overlay__week-item-text";
+          tx.textContent = "未填写";
+          item.appendChild(idx);
+          item.appendChild(tx);
+          parent.appendChild(item);
+          return;
+        }
+        for (let i = 0; i < arr.length; i++) {
           const item = document.createElement("div");
           item.className =
             "today-sikao-anniv-goals-overlay__week-item " + itemClass;
@@ -215668,7 +215875,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           }
           const tx = document.createElement("span");
           tx.className = "today-sikao-anniv-goals-overlay__week-item-text";
-          tx.textContent = lines[i];
+          tx.textContent = arr[i];
           item.appendChild(idx);
           item.appendChild(tx);
           parent.appendChild(item);
@@ -215677,7 +215884,13 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
 
       const goalsBlock = document.createElement("div");
       goalsBlock.className = "today-sikao-anniv-goals-overlay__week-block";
-      appendTitleRow(goalsBlock, "本周目标", "1周=1月", "today-sikao-anniv-goals-overlay__week-formula--week");
+      /* 右侧公式仅为方法论参照，不是 weekGoals 正文；正文与十二周年编辑器同源 */
+      appendTitleRow(
+        goalsBlock,
+        "本周目标",
+        "参照·1周=1月",
+        "today-sikao-anniv-goals-overlay__week-formula--week"
+      );
       appendItems(goalsBlock, payload.goals, "today-sikao-anniv-goals-overlay__week-item--goal", "circled");
 
       const sep = document.createElement("div");
@@ -215689,7 +215902,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       appendTitleRow(
         criteriaBlock,
         "完成标准",
-        "6小时=1迷你天",
+        "参照·6小时=1迷你天",
         "today-sikao-anniv-goals-overlay__week-formula--mini"
       );
       appendItems(
