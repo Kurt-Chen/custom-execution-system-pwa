@@ -84932,7 +84932,7 @@
       font-weight: 600;
     }
 
-    /* 本周目标卡：进度条与任务列表之间；两行（唯一目标 / 完成标准），操作同任务卡 */
+    /* 本周目标卡：进度条与任务列表之间；本周目标（最多3行）/ 完成标准（不限行），操作同任务卡 */
     #anniversaryModule .tw020-week-goal-card {
       margin: 4px 2px 4px;
       padding: 5px 10px;
@@ -84943,7 +84943,14 @@
       min-width: 0;
       display: flex;
       flex-direction: column;
+      gap: 6px;
+    }
+
+    #anniversaryModule .tw020-week-goal-section {
+      display: flex;
+      flex-direction: column;
       gap: 4px;
+      min-width: 0;
     }
 
     #anniversaryModule .tw020-week-goal-field {
@@ -84953,7 +84960,7 @@
       min-width: 0;
     }
 
-    /* 提示与内容同一行：本周唯一目标：…… */
+    /* 提示与内容同一行：本周目标：…… / 完成标准：…… */
     #anniversaryModule .tw020-week-goal-field-main {
       flex: 1 1 auto;
       min-width: 0;
@@ -84961,6 +84968,30 @@
       flex-direction: row;
       align-items: baseline;
       gap: 0;
+    }
+
+    #anniversaryModule .tw020-week-goal-add-btn {
+      align-self: flex-start;
+      margin: 0;
+      padding: 0 2px;
+      border: none;
+      background: transparent;
+      color: #2563eb;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.4;
+      cursor: pointer;
+    }
+
+    #anniversaryModule .tw020-week-goal-add-btn:hover {
+      color: #1d4ed8;
+      text-decoration: underline;
+    }
+
+    #anniversaryModule .tw020-week-goal-add-btn:disabled {
+      color: #94a3b8;
+      cursor: default;
+      text-decoration: none;
     }
 
     #anniversaryModule .tw020-week-goal-label {
@@ -120361,7 +120392,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261126q";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261126r";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -151366,7 +151397,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         snap.versions.codeMatchesCaches =
           !!snap.versions.badgeCache &&
           snap.versions.badgeCache === snap.versions.swScriptCacheName;
-        snap.versions.expectedBadge = "exec-system-pwa-v20261126q";
+        snap.versions.expectedBadge = "exec-system-pwa-v20261126r";
         snap.versions.isExpectedBuild =
           snap.versions.badgeCache === snap.versions.expectedBadge &&
           snap.versions.swScriptCacheName === snap.versions.expectedBadge;
@@ -156651,18 +156682,96 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       mod.review = normalizeAnniversaryTwReviewShape(mod.review);
     }
 
-    /** 兼容旧版 weekGoals[周]=string → { goal, criteria } */
+    /** 本周目标最多行数（首行 + 可再新增两行） */
+    const ANNIVERSARY_WEEK_GOAL_MAX_LINES = 3;
+
+    /** 兼容旧版 weekGoals[周]=string | {goal,criteria} → { goals[], criteria[] } */
     function normalizeAnniversaryWeekGoalEntry(raw) {
+      function toLines(v, maxLen) {
+        let lines = [];
+        if (Array.isArray(v)) {
+          lines = v.map(function (x) {
+            return typeof x === "string" ? x : "";
+          });
+        } else if (typeof v === "string") {
+          lines = v ? [v] : [];
+        }
+        if (typeof maxLen === "number" && maxLen > 0 && lines.length > maxLen) {
+          lines = lines.slice(0, maxLen);
+        }
+        return lines;
+      }
       if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-        return {
-          goal: typeof raw.goal === "string" ? raw.goal : typeof raw.text === "string" ? raw.text : "",
-          criteria: typeof raw.criteria === "string" ? raw.criteria : ""
-        };
+        let goals = [];
+        if (Array.isArray(raw.goals)) {
+          goals = toLines(raw.goals, ANNIVERSARY_WEEK_GOAL_MAX_LINES);
+        } else if (typeof raw.goal === "string") {
+          goals = toLines(raw.goal, ANNIVERSARY_WEEK_GOAL_MAX_LINES);
+        } else if (typeof raw.text === "string") {
+          goals = toLines(raw.text, ANNIVERSARY_WEEK_GOAL_MAX_LINES);
+        }
+        const criteria = Array.isArray(raw.criteria)
+          ? toLines(raw.criteria)
+          : typeof raw.criteria === "string"
+            ? toLines(raw.criteria)
+            : [];
+        return { goals: goals, criteria: criteria };
       }
       if (typeof raw === "string") {
-        return { goal: raw, criteria: "" };
+        return { goals: toLines(raw, ANNIVERSARY_WEEK_GOAL_MAX_LINES), criteria: [] };
       }
-      return { goal: "", criteria: "" };
+      return { goals: [], criteria: [] };
+    }
+
+    function anniversaryWeekGoalEntryHasContent(entry) {
+      const e = normalizeAnniversaryWeekGoalEntry(entry);
+      return (
+        e.goals.some(function (g) {
+          return String(g || "").trim();
+        }) ||
+        e.criteria.some(function (c) {
+          return String(c || "").trim();
+        })
+      );
+    }
+
+    /** 有正文，或用户已点过「新增一行」留下的空槽（>1 行）时保留 */
+    function anniversaryWeekGoalEntryShouldPersist(entry) {
+      const e = normalizeAnniversaryWeekGoalEntry(entry);
+      if (anniversaryWeekGoalEntryHasContent(e)) return true;
+      return e.goals.length > 1 || e.criteria.length > 1;
+    }
+
+    /** 合并目标/标准多行：按槽位并集；编辑中的槽位本机优先 */
+    function mergeAnniversaryWeekGoalLinesForSync(localLines, remoteLines, preferRemote, moduleKey, weekKey, kind) {
+      const a = Array.isArray(localLines) ? localLines : [];
+      const b = Array.isArray(remoteLines) ? remoteLines : [];
+      const maxLen = Math.max(a.length, b.length);
+      const out = [];
+      for (let i = 0; i < maxLen; i++) {
+        const fieldKey = kind + ":" + i;
+        const av = typeof a[i] === "string" ? a[i] : "";
+        const bv = typeof b[i] === "string" ? b[i] : "";
+        const keep =
+          typeof taskTitleIxShieldKeepTwWeekGoal === "function" &&
+          taskTitleIxShieldKeepTwWeekGoal(moduleKey, weekKey, fieldKey);
+        if (keep) {
+          out.push(av);
+          if (av !== bv && typeof taskTitleIxNotePendingRemote === "function") {
+            taskTitleIxNotePendingRemote(
+              "twWeekGoal",
+              String(moduleKey) + ":" + weekKey + ":" + fieldKey,
+              bv
+            );
+          }
+        } else {
+          out.push(mergeTwDisjointString(av, bv, preferRemote));
+        }
+      }
+      if (kind === "goal" && out.length > ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
+        return out.slice(0, ANNIVERSARY_WEEK_GOAL_MAX_LINES);
+      }
+      return out;
     }
 
     /** 十二周年各周目标卡：按周键并集；编辑中字段本机优先 */
@@ -156674,23 +156783,18 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       keys.forEach(function (k) {
         const a = normalizeAnniversaryWeekGoalEntry(lo[k]);
         const b = normalizeAnniversaryWeekGoalEntry(ro[k]);
-        const keepGoal =
-          typeof taskTitleIxShieldKeepTwWeekGoal === "function" &&
-          taskTitleIxShieldKeepTwWeekGoal(moduleKey, k, "goal");
-        const keepCriteria =
-          typeof taskTitleIxShieldKeepTwWeekGoal === "function" &&
-          taskTitleIxShieldKeepTwWeekGoal(moduleKey, k, "criteria");
         const merged = {
-          goal: keepGoal ? a.goal : mergeTwDisjointString(a.goal, b.goal, preferRemote),
-          criteria: keepCriteria ? a.criteria : mergeTwDisjointString(a.criteria, b.criteria, preferRemote)
+          goals: mergeAnniversaryWeekGoalLinesForSync(a.goals, b.goals, preferRemote, moduleKey, k, "goal"),
+          criteria: mergeAnniversaryWeekGoalLinesForSync(
+            a.criteria,
+            b.criteria,
+            preferRemote,
+            moduleKey,
+            k,
+            "criteria"
+          )
         };
-        if (keepGoal && a.goal !== b.goal && typeof taskTitleIxNotePendingRemote === "function") {
-          taskTitleIxNotePendingRemote("twWeekGoal", String(moduleKey) + ":" + k + ":goal", b.goal);
-        }
-        if (keepCriteria && a.criteria !== b.criteria && typeof taskTitleIxNotePendingRemote === "function") {
-          taskTitleIxNotePendingRemote("twWeekGoal", String(moduleKey) + ":" + k + ":criteria", b.criteria);
-        }
-        if (merged.goal || merged.criteria) out[k] = merged;
+        if (anniversaryWeekGoalEntryShouldPersist(merged)) out[k] = merged;
       });
       return out;
     }
@@ -156703,7 +156807,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
       Object.keys(mod.weekGoals).forEach(function (k) {
         const entry = normalizeAnniversaryWeekGoalEntry(mod.weekGoals[k]);
-        if (entry.goal || entry.criteria) mod.weekGoals[k] = entry;
+        if (anniversaryWeekGoalEntryShouldPersist(entry)) mod.weekGoals[k] = entry;
         else delete mod.weekGoals[k];
       });
     }
@@ -181940,8 +182044,16 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const taskItems = [];
       if (typeof getAnniversaryTwWeekGoalEntry === "function") {
         const goalEntry = getAnniversaryTwWeekGoalEntry(target.moduleKey, target.weekNum);
-        const goal = String((goalEntry && goalEntry.goal) || "").replace(/\s+/g, " ").trim();
-        if (goal) taskItems.push({ text: goal, done: false });
+        const goalLines =
+          goalEntry && Array.isArray(goalEntry.goals)
+            ? goalEntry.goals
+            : goalEntry && goalEntry.goal
+              ? [goalEntry.goal]
+              : [];
+        goalLines.forEach(function (line) {
+          const goal = String(line || "").replace(/\s+/g, " ").trim();
+          if (goal) taskItems.push({ text: goal, done: false });
+        });
       }
       tasks.forEach(function (t) {
         const tx = String((t && t.text) || "").replace(/\s+/g, " ").trim();
@@ -218861,13 +218973,16 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     function getAnniversaryTwWeekGoalEntry(moduleKey, weekNum) {
       const mod =
         typeof getAnniversaryTwStateModule === "function" ? getAnniversaryTwStateModule(moduleKey) : null;
-      if (!mod) return { goal: "", criteria: "" };
+      if (!mod) return { goals: [], criteria: [] };
       ensureAnniversaryTwWeekGoalsOnModule(mod);
       return normalizeAnniversaryWeekGoalEntry(mod.weekGoals[String(weekNum)]);
     }
 
-    function setAnniversaryTwWeekGoalField(moduleKey, weekNum, field, text) {
-      if (field !== "goal" && field !== "criteria") return;
+    /** 写回某一行目标/标准；kind=goal|criteria，index 为行下标 */
+    function setAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind, index, text) {
+      if (kind !== "goal" && kind !== "criteria") return;
+      const idx = Math.floor(Number(index));
+      if (!Number.isFinite(idx) || idx < 0) return;
       if (typeof normalizeAnniversaryTwModuleStateByKey === "function") {
         normalizeAnniversaryTwModuleStateByKey(moduleKey);
       }
@@ -218877,13 +218992,85 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       ensureAnniversaryTwWeekGoalsOnModule(mod);
       const key = String(weekNum);
       const entry = normalizeAnniversaryWeekGoalEntry(mod.weekGoals[key]);
-      entry[field] = String(text || "").trim();
-      if (entry.goal || entry.criteria) mod.weekGoals[key] = entry;
+      const listKey = kind === "goal" ? "goals" : "criteria";
+      const list = entry[listKey].slice();
+      while (list.length <= idx) list.push("");
+      list[idx] = String(text || "").trim();
+      if (kind === "goal" && list.length > ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
+        list.length = ANNIVERSARY_WEEK_GOAL_MAX_LINES;
+      }
+      entry[listKey] = list;
+      if (anniversaryWeekGoalEntryShouldPersist(entry)) mod.weekGoals[key] = entry;
       else delete mod.weekGoals[key];
       saveStateAfterAnniversaryWeekChange(moduleKey, weekNum);
     }
 
-    /** 进度条与任务列表之间：本周唯一目标 + 目标完成标准（任务卡式编辑） */
+    /** 删除某一行；若删后无内容则清空该周目标卡 */
+    function deleteAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind, index) {
+      if (kind !== "goal" && kind !== "criteria") return;
+      const idx = Math.floor(Number(index));
+      if (!Number.isFinite(idx) || idx < 0) return;
+      if (typeof normalizeAnniversaryTwModuleStateByKey === "function") {
+        normalizeAnniversaryTwModuleStateByKey(moduleKey);
+      }
+      const mod =
+        typeof getAnniversaryTwStateModule === "function" ? getAnniversaryTwStateModule(moduleKey) : null;
+      if (!mod) return;
+      ensureAnniversaryTwWeekGoalsOnModule(mod);
+      const key = String(weekNum);
+      const entry = normalizeAnniversaryWeekGoalEntry(mod.weekGoals[key]);
+      const listKey = kind === "goal" ? "goals" : "criteria";
+      const list = entry[listKey].slice();
+      if (idx >= list.length) return;
+      list.splice(idx, 1);
+      entry[listKey] = list;
+      if (anniversaryWeekGoalEntryShouldPersist(entry)) mod.weekGoals[key] = entry;
+      else delete mod.weekGoals[key];
+      saveStateAfterAnniversaryWeekChange(moduleKey, weekNum);
+      rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
+    }
+
+    /** 新增一行；本周目标最多 3 行，完成标准不限 */
+    function addAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind) {
+      if (kind !== "goal" && kind !== "criteria") return;
+      if (typeof normalizeAnniversaryTwModuleStateByKey === "function") {
+        normalizeAnniversaryTwModuleStateByKey(moduleKey);
+      }
+      const mod =
+        typeof getAnniversaryTwStateModule === "function" ? getAnniversaryTwStateModule(moduleKey) : null;
+      if (!mod) return;
+      ensureAnniversaryTwWeekGoalsOnModule(mod);
+      const key = String(weekNum);
+      const entry = normalizeAnniversaryWeekGoalEntry(mod.weekGoals[key]);
+      const listKey = kind === "goal" ? "goals" : "criteria";
+      const list = entry[listKey].slice();
+      /* UI 无数据时仍展示 1 个空槽；新增 = 在可见行基础上再加一行 */
+      if (!list.length) list.push("");
+      if (kind === "goal" && list.length >= ANNIVERSARY_WEEK_GOAL_MAX_LINES) return;
+      list.push("");
+      if (kind === "goal" && list.length > ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
+        list.length = ANNIVERSARY_WEEK_GOAL_MAX_LINES;
+      }
+      entry[listKey] = list;
+      mod.weekGoals[key] = entry;
+      saveStateAfterAnniversaryWeekChange(moduleKey, weekNum);
+      rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
+    }
+
+    /** 局部替换周目标卡，避免整模块重绘 */
+    function rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum) {
+      const suffix =
+        typeof anniversaryTwSuffixFromModuleKey === "function"
+          ? anniversaryTwSuffixFromModuleKey(moduleKey)
+          : "020";
+      const weekBody = document.getElementById("anniversary" + suffix + "WeekBody-" + weekNum);
+      if (!weekBody) return;
+      const old = weekBody.querySelector(".tw020-week-goal-card");
+      if (!old) return;
+      old.replaceWith(createAnniversaryTwWeekGoalRow(moduleKey, weekNum));
+    }
+
+    /** 进度条与任务列表之间：本周目标 + 完成标准（多行，任务卡式编辑） */
     function createAnniversaryTwWeekGoalRow(moduleKey, weekNum) {
       const entry = getAnniversaryTwWeekGoalEntry(moduleKey, weekNum);
       const card = document.createElement("div");
@@ -218891,20 +219078,35 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       card.setAttribute("role", "group");
       card.setAttribute("aria-label", "第" + weekNum + "周目标");
 
-      function appendGoalField(fieldKey, labelText, placeholder, value) {
+      function linesForUi(arr) {
+        return arr && arr.length ? arr.slice() : [""];
+      }
+
+      function appendGoalField(sectionEl, kind, index, labelText, placeholder, value) {
+        const fieldKey = kind + ":" + index;
         const field = document.createElement("div");
         field.className = "tw020-week-goal-field";
         const main = document.createElement("div");
         main.className = "tw020-week-goal-field-main";
         const label = document.createElement("span");
         label.className = "tw020-week-goal-label";
-        label.textContent = labelText + "：";
+        if (index === 0) {
+          label.textContent = labelText + "：";
+        } else {
+          label.textContent = "";
+          label.setAttribute("aria-hidden", "true");
+          label.style.minWidth = "5em";
+          label.style.display = "inline-block";
+        }
         const inp = document.createElement("input");
         inp.type = "text";
         inp.className = "tw020-week-goal-input";
         inp.placeholder = placeholder;
         inp.value = value || "";
-        inp.setAttribute("aria-label", "第" + weekNum + "周" + labelText);
+        inp.setAttribute(
+          "aria-label",
+          "第" + weekNum + "周" + labelText + (index > 0 ? " " + (index + 1) : "")
+        );
         main.appendChild(label);
         main.appendChild(inp);
         field.appendChild(main);
@@ -218917,18 +219119,51 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           omitClosedPromote: true,
           allowEmptySave: true,
           onSave: function (v) {
-            setAnniversaryTwWeekGoalField(moduleKey, weekNum, fieldKey, v);
+            setAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind, index, v);
           },
           onDelete: function () {
-            inp.value = "";
-            setAnniversaryTwWeekGoalField(moduleKey, weekNum, fieldKey, "");
+            deleteAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind, index);
           }
         });
-        card.appendChild(field);
+        sectionEl.appendChild(field);
       }
 
-      appendGoalField("goal", "本周唯一目标", "本周目标（一句话）", entry.goal);
-      appendGoalField("criteria", "目标完成标准", "如何判断本周成功（一句话）", entry.criteria);
+      function appendAddBtn(sectionEl, kind, labelText, currentCount) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tw020-week-goal-add-btn";
+        btn.textContent = "+ 新增一行";
+        btn.setAttribute("aria-label", "新增" + labelText + "一行");
+        if (kind === "goal" && currentCount >= ANNIVERSARY_WEEK_GOAL_MAX_LINES) {
+          btn.disabled = true;
+          btn.hidden = true;
+        }
+        btn.addEventListener("click", function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          addAnniversaryTwWeekGoalLine(moduleKey, weekNum, kind);
+        });
+        sectionEl.appendChild(btn);
+      }
+
+      const goalSection = document.createElement("div");
+      goalSection.className = "tw020-week-goal-section";
+      const goalLines = linesForUi(entry.goals);
+      goalLines.forEach(function (line, i) {
+        appendGoalField(goalSection, "goal", i, "本周目标", "本周目标（一句话）", line);
+      });
+      appendAddBtn(goalSection, "goal", "本周目标", goalLines.length);
+      card.appendChild(goalSection);
+
+      const criteriaSection = document.createElement("div");
+      criteriaSection.className = "tw020-week-goal-section";
+      const criteriaLines = linesForUi(entry.criteria);
+      criteriaLines.forEach(function (line, i) {
+        appendGoalField(criteriaSection, "criteria", i, "完成标准", "如何判断本周成功（一句话）", line);
+      });
+      appendAddBtn(criteriaSection, "criteria", "完成标准", criteriaLines.length);
+      card.appendChild(criteriaSection);
+
       return card;
     }
 
