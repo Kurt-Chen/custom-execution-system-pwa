@@ -120758,7 +120758,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202i";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202j";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -136858,7 +136858,7 @@
             : null,
           overlayFingerprint: overlayFp,
           note:
-            "浮窗标题旁「参照·…」是写死公式，不是 weekGoals；正文以 editorEntry/overlayPayload.goals|criteria 为准"
+            "浮窗标题旁「1周=1月 / 6小时=1迷你天」是写死公式，不是 weekGoals；正文以 editorEntry/overlayPayload.goals|criteria 为准"
         };
       };
       /**
@@ -143107,6 +143107,12 @@
                 scheduleRenderWhenEditingEnds();
               }
               aliyunAnnivRealAppendLog("UI 忙，推迟十二周年模块重绘");
+              /* weekGoals 在 shell：浮窗/未聚焦目标卡仍可局部刷新，焦点卡会跳过 */
+              if (metaChanged && typeof notifyAnniversaryWeekGoalsUiAfterCloudMerge === "function") {
+                try {
+                  notifyAnniversaryWeekGoalsUiAfterCloudMerge();
+                } catch (_wgBusy) {}
+              }
             } else {
               if (metaChanged) {
                 const dyn =
@@ -151995,7 +152001,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         snap.versions.codeMatchesCaches =
           !!snap.versions.badgeCache &&
           snap.versions.badgeCache === snap.versions.swScriptCacheName;
-        snap.versions.expectedBadge = "exec-system-pwa-v20261202i";
+        snap.versions.expectedBadge = "exec-system-pwa-v20261202j";
         snap.versions.isExpectedBuild =
           snap.versions.badgeCache === snap.versions.expectedBadge &&
           snap.versions.swScriptCacheName === snap.versions.expectedBadge;
@@ -157517,13 +157523,72 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       });
     }
 
-    /** 云端 weekGoals 合入后：只刷今天死磕浮窗下半（fingerprint 未变则跳过） */
+    /**
+     * 云端 weekGoals 已写入 state 后刷新 UI：
+     * 1) 今天死磕浮窗下半（fingerprint 未变则跳过）
+     * 2) 已挂载的十二周年周目标编辑卡（meta-only 合入时不会走 renderAnniversaryTw*）
+     * 不整页 render；正在输入的目标卡跳过，避免打断编辑。
+     */
     function notifyAnniversaryWeekGoalsUiAfterCloudMerge() {
       try {
         if (typeof notifyTodaySikaoWeekGoalsOverlayMaybeSync === "function") {
           notifyTodaySikaoWeekGoalsOverlayMaybeSync();
         }
       } catch (_ov) {}
+      try {
+        refreshMountedAnniversaryTwWeekGoalCardsFromState();
+      } catch (_cards) {}
+    }
+
+    /** 按已挂载 WeekBody 局部替换周目标卡；与 getAnniversaryTwWeekGoalEntry 同源 */
+    function refreshMountedAnniversaryTwWeekGoalCardsFromState() {
+      if (typeof rerenderAnniversaryTwWeekGoalCard !== "function") return;
+      let moduleKeys = ["tw020", "tw021", "tw022"];
+      try {
+        if (typeof aliyunAnnivRealModulesToScan === "function") {
+          const scanned = aliyunAnnivRealModulesToScan();
+          if (Array.isArray(scanned) && scanned.length) moduleKeys = scanned.slice();
+        }
+      } catch (_scan) {}
+      let focusedCard = null;
+      try {
+        const ae = document.activeElement;
+        if (ae && typeof ae.closest === "function") {
+          focusedCard = ae.closest(".tw020-week-goal-card");
+        }
+      } catch (_focus) {
+        focusedCard = null;
+      }
+      let refreshed = 0;
+      for (let mi = 0; mi < moduleKeys.length; mi++) {
+        const moduleKey = String(moduleKeys[mi] || "");
+        if (!moduleKey) continue;
+        const suffix =
+          typeof anniversaryTwSuffixFromModuleKey === "function"
+            ? anniversaryTwSuffixFromModuleKey(moduleKey)
+            : "";
+        if (!suffix) continue;
+        for (let weekNum = 1; weekNum <= 13; weekNum++) {
+          const weekBody = document.getElementById(
+            "anniversary" + suffix + "WeekBody-" + weekNum
+          );
+          if (!weekBody) continue;
+          const old = weekBody.querySelector(".tw020-week-goal-card");
+          if (!old) continue;
+          if (focusedCard && (old === focusedCard || old.contains(focusedCard))) {
+            continue;
+          }
+          try {
+            rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
+            refreshed += 1;
+          } catch (_rr) {}
+        }
+      }
+      if (refreshed > 0) {
+        try {
+          if (typeof logUiPartialUpdate === "function") logUiPartialUpdate("anniversary-weekGoals");
+        } catch (_log) {}
+      }
     }
 
     function mergeAnniversaryTw020ModuleForSync(localMod, remoteMod, preferRemote, tombstones, moduleKey) {
@@ -215884,11 +215949,11 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
 
       const goalsBlock = document.createElement("div");
       goalsBlock.className = "today-sikao-anniv-goals-overlay__week-block";
-      /* 右侧公式仅为方法论参照，不是 weekGoals 正文；正文与十二周年编辑器同源 */
+      /* 标题旁公式为方法论提示（非 weekGoals 正文）；正文与十二周年编辑器同源 */
       appendTitleRow(
         goalsBlock,
         "本周目标",
-        "参照·1周=1月",
+        "1周=1月",
         "today-sikao-anniv-goals-overlay__week-formula--week"
       );
       appendItems(goalsBlock, payload.goals, "today-sikao-anniv-goals-overlay__week-item--goal", "circled");
@@ -215902,7 +215967,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       appendTitleRow(
         criteriaBlock,
         "完成标准",
-        "参照·6小时=1迷你天",
+        "6小时=1迷你天",
         "today-sikao-anniv-goals-overlay__week-formula--mini"
       );
       appendItems(
