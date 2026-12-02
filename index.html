@@ -18561,11 +18561,14 @@
       --sikao-week-formula-mini: #ea580c;
       flex: 0 0 auto;
       width: 100%;
+      height: auto;
+      max-height: none;
       margin-top: 6px;
       box-sizing: border-box;
       border: 1px solid var(--sikao-week-border);
       border-radius: 10px;
       background: #fff;
+      /* 圆角裁切边框；正文区仍完整增高，由父槽位承接 */
       overflow: hidden;
       min-width: 0;
     }
@@ -21071,6 +21074,19 @@
         overflow-x: hidden !important;
         overflow-y: hidden !important;
         touch-action: auto !important;
+      }
+
+      /*
+       * 今天死磕浮窗（含本周目标与完成标准）打开且内容增高时：
+       * 父级 lists 默认 overflow-y:hidden 会裁切底部边框/多条标准。
+       * 仅在浮窗开启时恢复列表纵向滚动；其他任务仍可内部滚。
+       */
+      #todayPlanPanel:not(.is-collapsed)
+        #todayPlanPanelLists:has(.has-sikao-anniv-goals-overlay) {
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        touch-action: pan-y !important;
       }
 
       #todayPlanPanel:not(.is-collapsed) #todayPlanPanelClosedMount,
@@ -120731,7 +120747,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202e";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202g";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -151771,7 +151787,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         snap.versions.codeMatchesCaches =
           !!snap.versions.badgeCache &&
           snap.versions.badgeCache === snap.versions.swScriptCacheName;
-        snap.versions.expectedBadge = "exec-system-pwa-v20261202e";
+        snap.versions.expectedBadge = "exec-system-pwa-v20261202g";
         snap.versions.isExpectedBuild =
           snap.versions.badgeCache === snap.versions.expectedBadge &&
           snap.versions.swScriptCacheName === snap.versions.expectedBadge;
@@ -215728,25 +215744,54 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       overlay.classList.toggle("is-prune-font", w > 0 && w < 245);
       layoutTodaySikaoAnnivGoalsOverlayUnderlines(overlay);
 
-      /* 含下半「本周目标与完成标准」模块；上半 panel 样式不动 */
-      let naturalH = Math.ceil(overlay.scrollHeight || overlay.offsetHeight || 0);
+      /*
+       * 含下半「本周目标与完成标准」：高度始终 auto，禁止 height/maxHeight 锁死。
+       * 根因：窄屏换行后内容变高，若把 maxHeight 写成测量瞬间值，父级 overflow:hidden 会裁切完成标准。
+       * 槽位高度仅用于列表 padding，让后续任务顶到浮窗下方；浮窗本身随内容增高。
+       */
+      void overlay.offsetHeight;
+      let naturalH = Math.ceil(
+        (overlay.getBoundingClientRect && overlay.getBoundingClientRect().height) ||
+          overlay.scrollHeight ||
+          overlay.offsetHeight ||
+          0
+      );
       if (!naturalH) {
         const panel = overlay.querySelector(".today-sikao-anniv-goals-overlay__panel");
-        if (panel) {
-          naturalH = Math.ceil(panel.getBoundingClientRect().height || panel.offsetHeight || 0);
-        }
+        const week = overlay.querySelector(".today-sikao-anniv-goals-overlay__week");
+        const ph = panel
+          ? Math.ceil(panel.getBoundingClientRect().height || panel.offsetHeight || 0)
+          : 0;
+        const wh = week
+          ? Math.ceil(week.getBoundingClientRect().height || week.offsetHeight || 0)
+          : 0;
+        naturalH = ph + wh;
       }
       const heightPx = Math.max(minH, naturalH);
-      overlay.style.height = heightPx + "px";
-      overlay.style.minHeight = heightPx + "px";
-      overlay.style.maxHeight = heightPx + "px";
+      overlay.style.height = "auto";
+      overlay.style.minHeight = "0";
+      overlay.style.maxHeight = "none";
 
       /*
-       * 有浮窗即写 short-slot：列表 padding-top / empty min-height = 浮窗紧凑高。
+       * 有浮窗即写 short-slot：列表 padding-top / empty min-height = 浮窗实测内容高。
        * covered 项高度已坍 0，第3条起紧跟槽位下方。
        */
       if (overlayOpen) {
         section.style.setProperty("--sikao-anniv-overlay-slot-h", heightPx + "px");
+        /* 写槽位后再测一次：窄屏换行/下划线布局后高度可能略增，避免父级 overflow 裁切 */
+        void section.offsetHeight;
+        const h2 = Math.max(
+          minH,
+          Math.ceil(
+            (overlay.getBoundingClientRect && overlay.getBoundingClientRect().height) ||
+              overlay.scrollHeight ||
+              overlay.offsetHeight ||
+              0
+          )
+        );
+        if (h2 > heightPx) {
+          section.style.setProperty("--sikao-anniv-overlay-slot-h", h2 + "px");
+        }
       } else {
         section.style.removeProperty("--sikao-anniv-overlay-slot-h");
       }
