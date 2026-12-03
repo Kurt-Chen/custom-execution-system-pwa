@@ -120839,7 +120839,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203c";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -133577,6 +133577,8 @@
      */
     let aliyunSyncPrimaryTodayPlanDomainRepairScheduled = false;
     let aliyunSyncPrimaryTodayPlanDomainRepairIds = Object.create(null);
+    /** anniv 因 local-flush-busy 跳过正文后的一次性补拉武装 */
+    let aliyunSyncPrimaryAnnivFlushBusyCatchupArmed = false;
     let aliyunSyncPrimaryListsRepairLeft = 0;
     let aliyunSyncPrimaryOtherTasksRepairLeft = 0;
 
@@ -134836,6 +134838,44 @@
                 "local-flush-busy:" + pullReason
               );
             } catch (_armBlk) {}
+          }
+          /* anniv：flush 互斥跳过正文时补一次短延迟拉取（与 weekGoals 可见性相关） */
+          if (blockedIds.indexOf("anniv") >= 0 && !aliyunSyncPrimaryAnnivFlushBusyCatchupArmed) {
+            aliyunSyncPrimaryAnnivFlushBusyCatchupArmed = true;
+            try {
+              window.setTimeout(function () {
+                aliyunSyncPrimaryAnnivFlushBusyCatchupArmed = false;
+                try {
+                  if (
+                    typeof aliyunSyncPrimaryDomainFlushBusy === "function" &&
+                    aliyunSyncPrimaryDomainFlushBusy("anniv")
+                  ) {
+                    return;
+                  }
+                } catch (_still) {
+                  return;
+                }
+                try {
+                  if (typeof aliyunSyncPrimaryLastPullFp === "object" && aliyunSyncPrimaryLastPullFp) {
+                    delete aliyunSyncPrimaryLastPullFp.anniv;
+                  }
+                } catch (_fpA) {}
+                try {
+                  if (typeof aliyunDomainsMetaLastSeen === "object" && aliyunDomainsMetaLastSeen) {
+                    delete aliyunDomainsMetaLastSeen.anniv;
+                  }
+                } catch (_lsA) {}
+                if (typeof scheduleAliyunSyncPrimaryNearRealtimePull === "function") {
+                  scheduleAliyunSyncPrimaryNearRealtimePull("anniv-flush-busy-catchup");
+                } else if (typeof runAliyunSyncPrimaryNearRealtimePull === "function") {
+                  Promise.resolve(
+                    runAliyunSyncPrimaryNearRealtimePull("anniv-flush-busy-catchup")
+                  ).catch(function () {});
+                }
+              }, 350);
+            } catch (_armAnniv) {
+              aliyunSyncPrimaryAnnivFlushBusyCatchupArmed = false;
+            }
           }
         }
       }
@@ -142960,6 +143000,39 @@
           );
         }
         ok = true;
+        /*
+         * RMW POST 正文已是「云端∪本机」权威壳（含他端刚写入的 weekGoals），
+         * 但 flush 过去不 apply 本地 → 随后 domains meta bump 抬高 lastSeen，
+         * poll 以 domains-meta-unchanged 跳过 anniv 正文，本机 UI 长期停在旧 goal（A2 漏更）。
+         */
+        try {
+          aliyunAnnivRealSuppressPush = true;
+          let shellApplied = false;
+          /* preferRemote=true：上传信封即权威，避免 pendingLocalMeta 把 LWW 前的旧壳又判回本机 */
+          if (env && env.modules && typeof aliyunAnnivRealApplyModulesShellToState === "function") {
+            shellApplied = !!aliyunAnnivRealApplyModulesShellToState(env.modules, true);
+          }
+          if (shellApplied) {
+            try {
+              if (typeof saveState === "function") saveState({ lists: ["closedList", "done"] });
+            } catch (_sv) {}
+            try {
+              if (typeof notifyAnniversaryWeekGoalsUiAfterCloudMerge === "function") {
+                notifyAnniversaryWeekGoalsUiAfterCloudMerge();
+              }
+            } catch (_ui) {}
+            aliyunAnnivRealAppendLog("flush apply uploaded shell → local (weekGoals)");
+          }
+        } catch (_applyShell) {
+          try {
+            console.warn(
+              "[aliyun-anniv-real] flush apply shell failed",
+              _applyShell && _applyShell.message ? _applyShell.message : _applyShell
+            );
+          } catch (_c) {}
+        } finally {
+          aliyunAnnivRealSuppressPush = false;
+        }
         /* POST 已含最新 weekGoals；标记指纹避免本机紧接着无谓重拉 */
         try {
           if (
