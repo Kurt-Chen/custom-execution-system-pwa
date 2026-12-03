@@ -120789,7 +120789,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261202n";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203a";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -130316,6 +130316,32 @@
       } catch (_annivTextPush) {}
     }
 
+    /**
+     * 仅 weekGoals（本周目标/完成标准）变更：落盘 + pulse 脏周，
+     * 不触发整周任务 upsert（避免重复 Push、队列堆积、anniv flushBusy 拉长）。
+     * 云端正文由随后的 notifyAliyunAnnivRealMetaAfterLocalChange 推 modules shell。
+     */
+    function saveStateAfterAnniversaryWeekGoalsChange(moduleKey, weekNum) {
+      const t0 =
+        typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+      noteCloudSyncAnniversaryPulseWeek(moduleKey, weekNum);
+      saveState({ lists: ["closedList"], skipUiPaintDirty: true });
+      cloudSyncLastFullPushAt = 0;
+      if (typeof scheduleCloudSyncFullPushDeferred === "function") {
+        scheduleCloudSyncFullPushDeferred();
+      }
+      try {
+        const t1 =
+          typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+        window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+          localSaveMs: Math.round((t1 - t0) * 10) / 10,
+          localSavedAt: Date.now(),
+          moduleKey: String(moduleKey || ""),
+          weekNum: weekNum
+        });
+      } catch (_perf) {}
+    }
+
     /** 截止期限修改后：记入 pulse 范围并立即上传 */
     function saveStateAfterDeadlineChange(opts) {
       const o = opts && typeof opts === "object" ? opts : {};
@@ -136869,6 +136895,46 @@
           typeof getTodaySikaoWeekGoalsOverlayFingerprint === "function"
             ? getTodaySikaoWeekGoalsOverlayFingerprint(now)
             : "";
+        let annivSync = null;
+        try {
+          const lr =
+            typeof aliyunAnnivRealLastReport !== "undefined" ? aliyunAnnivRealLastReport : null;
+          annivSync = {
+            docId:
+              typeof aliyunAnnivRealDocId === "function" ? String(aliyunAnnivRealDocId() || "") : "",
+            queueLen: Array.isArray(aliyunAnnivRealQueue) ? aliyunAnnivRealQueue.length : null,
+            flushing: !!aliyunAnnivRealFlushing,
+            failStreak: Number(aliyunAnnivRealFlushFailStreak) || 0,
+            localMetaEpoch: Number(aliyunAnnivRealLocalMetaEpoch) || 0,
+            pollMs:
+              typeof ALIYUN_SYNC_PRIMARY_POLL_MS !== "undefined"
+                ? ALIYUN_SYNC_PRIMARY_POLL_MS
+                : null,
+            uploadGateOpen:
+              typeof isAliyunSyncPrimaryUploadGateOpen === "function"
+                ? !!isAliyunSyncPrimaryUploadGateOpen()
+                : null,
+            lastReport: lr
+              ? {
+                  ok: lr.ok,
+                  reason: String(lr.reason || "").slice(0, 80),
+                  httpStatus: lr.httpStatus != null ? lr.httpStatus : null,
+                  error: lr.error != null ? String(lr.error).slice(0, 160) : null,
+                  payloadKB: lr.payloadKB != null ? lr.payloadKB : null,
+                  uploadMs: lr.uploadMs != null ? lr.uploadMs : null,
+                  downloadMs: lr.downloadMs != null ? lr.downloadMs : null,
+                  mergeMs: lr.mergeMs != null ? lr.mergeMs : null,
+                  at: lr.at != null ? lr.at : null
+                }
+              : null,
+            perf:
+              typeof window !== "undefined" && window.__weekGoalsSyncPerf
+                ? window.__weekGoalsSyncPerf
+                : null
+          };
+        } catch (_as) {
+          annivSync = { error: "diag-anniv-sync" };
+        }
         return {
           at: Date.now(),
           dateKey: dateKey,
@@ -136888,8 +136954,9 @@
               }
             : null,
           overlayFingerprint: overlayFp,
+          annivSync: annivSync,
           note:
-            "浮窗标题旁「12周=1“年”… / 1天=3“天”…；手机平板隐藏 1年=1095“天”」是写死公式，不是 weekGoals；正文以 editorEntry/overlayPayload.goals|criteria 为准"
+            "正文以 editorEntry 为准；annivSync.lastReport.ok=Push成功；perf 含 localSave/queue/push 分段；pollMs 基准 2500"
         };
       };
       /**
@@ -139464,9 +139531,15 @@
                           " wrote=" +
                           bumpWriteV +
                           " remote=" +
-                          remoteV
+                          remoteV +
+                          " → re-bump once"
                       );
                     } catch (_c) {}
+                    try {
+                      if (typeof aliyunDomainsMetaBumpDomain === "function") {
+                        await aliyunDomainsMetaBumpDomain(bumpId);
+                      }
+                    } catch (_rb) {}
                     return;
                   }
                   if (remoteV > (Number(aliyunDomainsMetaLastSeen[bumpId]) || 0)) {
@@ -141930,6 +142003,10 @@
     const ALIYUN_ANNIV_REAL_MODULES = ["tw020", "tw021", "tw022"];
     let aliyunAnnivRealQueue = [];
     let aliyunAnnivRealFlushTimer = null;
+    let aliyunAnnivRealFlushRetryTimer = null;
+    let aliyunAnnivRealFlushFailStreak = 0;
+    /** 与 Sprint 对齐：失败回队+退避；超出后保留队列等下次本地 schedule（防永久 busy） */
+    const ALIYUN_ANNIV_REAL_FLUSH_MAX_AUTO_RETRIES = 8;
     let aliyunAnnivRealFlushing = false;
     let aliyunAnnivRealLastReport = null;
     let aliyunAnnivRealSuppressPush = false;
@@ -142718,6 +142795,9 @@
       }
       const batch = aliyunAnnivRealQueue.splice(0, aliyunAnnivRealQueue.length);
       const reason = batch.length ? batch[batch.length - 1].reason : "flush";
+      const batchHasWeekGoalsMeta = batch.some(function (b) {
+        return b && b.reason && String(b.reason).indexOf("weekGoals") >= 0;
+      });
       try { cloudDiagNoteFlushStart("anniv", reason); } catch (_cdFlush) {}
       const base = aliyunAnnivRealBaseUrl();
       const docId = aliyunAnnivRealDocId();
@@ -142751,12 +142831,42 @@
 
         const tParse0 = Date.now();
         let env = aliyunAnnivRealEmptyEnvelope();
+        const getNotFound =
+          getRes.status === 404 || (getRes.data && getRes.data.error === "not_found");
         if (getRes.ok && getRes.data && getRes.data.data) {
           const row = getRes.data.data;
           const attrs = row.attrs || row;
-          env = aliyunAnnivRealParseEnvelope(attrs.payload != null ? attrs.payload : attrs);
-        } else if (getRes.status !== 404 && !(getRes.data && getRes.data.error === "not_found")) {
-          console.warn("[aliyun-anniv-real] GET status", getRes.status, getRes.data);
+          const hasPayloadField =
+            attrs &&
+            typeof attrs === "object" &&
+            Object.prototype.hasOwnProperty.call(attrs, "payload");
+          const rawPayload = hasPayloadField ? attrs.payload : attrs;
+          /* 200 但正文缺失：禁止落到空信封再 POST（会冲掉云端 weekGoals/任务） */
+          if (rawPayload == null) {
+            throw new Error("Anniv envelope payload missing — abort flush");
+          }
+          if (typeof rawPayload === "string") {
+            if (!rawPayload.trim()) {
+              throw new Error("Anniv envelope payload empty — abort flush");
+            }
+            try {
+              JSON.parse(rawPayload);
+            } catch (_badJson) {
+              throw new Error("Anniv envelope JSON parse failed — abort flush");
+            }
+          } else if (typeof rawPayload !== "object") {
+            throw new Error("Anniv envelope payload invalid type — abort flush");
+          }
+          env = aliyunAnnivRealParseEnvelope(rawPayload);
+        } else if (getNotFound) {
+          aliyunAnnivRealAppendLog("flush GET not_found：首次写入，使用空信封");
+        } else {
+          /* 非明确 not_found（含 5xx / 无 data）：绝不能用空信封覆盖云端 weekGoals */
+          throw new Error(
+            "GET HTTP " +
+              (getRes.status != null ? getRes.status : "?") +
+              " — abort flush to avoid empty Anniv overwrite"
+          );
         }
         parseMs = Date.now() - tParse0;
 
@@ -142800,14 +142910,65 @@
           );
         }
         ok = true;
+        /* POST 已含最新 weekGoals；标记指纹避免本机紧接着无谓重拉 */
         try {
-          if (typeof aliyunDomainsMetaBumpDomain === "function") {
-            await aliyunDomainsMetaBumpDomain("anniv");
+          if (
+            typeof aliyunSyncPrimaryPayloadFingerprint === "function" &&
+            typeof aliyunSyncPrimaryMarkPullFingerprint === "function"
+          ) {
+            const posted = JSON.parse(bodyJson);
+            const fpRaw = JSON.stringify(posted && posted.payload != null ? posted.payload : {});
+            aliyunSyncPrimaryMarkPullFingerprint(
+              "anniv",
+              aliyunSyncPrimaryPayloadFingerprint(fpRaw)
+            );
           }
-        } catch (_domBump) {}
+        } catch (_fpMark) {}
+        /* meta bump 失败则对端 2.5s 轮询长期跳过 anniv；最多 2 次（首试+1 次） */
+        let bumpOk = false;
+        if (typeof aliyunDomainsMetaBumpDomain === "function") {
+          for (let bi = 0; bi < 2; bi++) {
+            try {
+              const br = await aliyunDomainsMetaBumpDomain("anniv");
+              if (br && br.ok) {
+                bumpOk = true;
+                break;
+              }
+            } catch (_domBump) {}
+          }
+        } else {
+          bumpOk = true;
+        }
+        if (!bumpOk) {
+          aliyunAnnivRealAppendLog("domains meta bump anniv FAILED after POST（对端可能延迟看到）");
+        }
+        if (batchHasWeekGoalsMeta) {
+          try {
+            window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+              pushOk: true,
+              pushAt: Date.now(),
+              uploadMs: uploadMs,
+              downloadMs: downloadMs,
+              mergeMs: mergeMs,
+              payloadKB: payloadKB,
+              bumpOk: bumpOk,
+              batchLen: batch.length
+            });
+          } catch (_wgp) {}
+        }
       } catch (err) {
         errMsg = err && err.message ? err.message : String(err);
         ok = false;
+        if (batchHasWeekGoalsMeta) {
+          try {
+            window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+              pushOk: false,
+              pushAt: Date.now(),
+              error: String(errMsg || "").slice(0, 160),
+              batchLen: batch.length
+            });
+          } catch (_wge) {}
+        }
       } finally {
         lt.stop();
         aliyunAnnivRealFlushing = false;
@@ -142828,10 +142989,56 @@
           longTaskCount: lt.bucket.count,
           networkWaitMs: networkWaitMs,
           mainThreadWorkMs: Math.max(0, Date.now() - tAll - networkWaitMs),
-          error: errMsg || undefined
+          error: errMsg || undefined,
+          at: Date.now()
         });
-        if (aliyunAnnivRealQueue.length) {
-          Promise.resolve(flushAliyunAnnivRealQueue()).catch(function () {});
+        /* 失败必须回队：否则 weekGoals meta / 任务 mutation 被 splice 后永久丢失 */
+        if (!ok && batch.length) {
+          try {
+            aliyunAnnivRealQueue = batch.concat(aliyunAnnivRealQueue);
+          } catch (_rq) {}
+          aliyunAnnivRealFlushFailStreak += 1;
+          const streak = aliyunAnnivRealFlushFailStreak;
+          if (streak <= ALIYUN_ANNIV_REAL_FLUSH_MAX_AUTO_RETRIES) {
+            const retryMs = Math.min(30000, 1000 * Math.pow(2, Math.min(streak - 1, 4)));
+            aliyunAnnivRealAppendLog(
+              "flush fail requeue: batch=" +
+                batch.length +
+                " queueLen=" +
+                aliyunAnnivRealQueue.length +
+                " retryMs=" +
+                retryMs +
+                " streak=" +
+                streak +
+                " err=" +
+                (errMsg || "")
+            );
+            if (aliyunAnnivRealFlushRetryTimer) clearTimeout(aliyunAnnivRealFlushRetryTimer);
+            aliyunAnnivRealFlushRetryTimer = setTimeout(function () {
+              aliyunAnnivRealFlushRetryTimer = null;
+              Promise.resolve(flushAliyunAnnivRealQueue()).catch(function (err2) {
+                aliyunAnnivRealAppendLog(
+                  "flush retry reject: " + (err2 && err2.message ? err2.message : String(err2))
+                );
+              });
+            }, retryMs);
+          } else {
+            aliyunAnnivRealAppendLog(
+              "flush fail requeue paused: batch=" +
+                batch.length +
+                " queueLen=" +
+                aliyunAnnivRealQueue.length +
+                " streak=" +
+                streak +
+                " (await next local anniv schedule) err=" +
+                (errMsg || "")
+            );
+          }
+        } else {
+          if (ok) aliyunAnnivRealFlushFailStreak = 0;
+          if (aliyunAnnivRealQueue.length) {
+            Promise.resolve(flushAliyunAnnivRealQueue()).catch(function () {});
+          }
         }
       }
     }
@@ -157561,6 +157768,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
      * 不整页 render；正在输入的目标卡跳过，避免打断编辑。
      */
     function notifyAnniversaryWeekGoalsUiAfterCloudMerge() {
+      const t0 =
+        typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
       try {
         if (typeof notifyTodaySikaoWeekGoalsOverlayMaybeSync === "function") {
           notifyTodaySikaoWeekGoalsOverlayMaybeSync();
@@ -157569,6 +157778,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       try {
         refreshMountedAnniversaryTwWeekGoalCardsFromState();
       } catch (_cards) {}
+      try {
+        const t1 =
+          typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+        window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+          peerApplyAt: Date.now(),
+          peerUiMs: Math.round((t1 - t0) * 10) / 10
+        });
+      } catch (_perfUi) {}
     }
 
     /** 按已挂载 WeekBody 局部替换周目标卡；与 getAnniversaryTwWeekGoalEntry 同源 */
@@ -220156,11 +220373,21 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       entry[listKey] = list;
       /* 全空也落 cleared+updatedAt，避免「本机删键」无法盖云端旧正文 */
       mod.weekGoals[key] = finalizeAnniversaryWeekGoalEntryForPersist(entry, Date.now());
-      saveStateAfterAnniversaryWeekChange(moduleKey, weekNum);
+      saveStateAfterAnniversaryWeekGoalsChange(moduleKey, weekNum);
       try {
+        const tQ0 =
+          typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
         if (typeof notifyAliyunAnnivRealMetaAfterLocalChange === "function") {
           notifyAliyunAnnivRealMetaAfterLocalChange("anniv-shell:weekGoals");
         }
+        try {
+          const tQ1 =
+            typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+          window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+            queueNotifyMs: Math.round((tQ1 - tQ0) * 10) / 10,
+            queuedAt: Date.now()
+          });
+        } catch (_qp) {}
       } catch (_wgMeta) {}
       notifyTodaySikaoWeekGoalsOverlayMaybeSync();
     }
@@ -220185,11 +220412,21 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       list.splice(idx, 1);
       entry[listKey] = list;
       mod.weekGoals[key] = finalizeAnniversaryWeekGoalEntryForPersist(entry, Date.now());
-      saveStateAfterAnniversaryWeekChange(moduleKey, weekNum);
+      saveStateAfterAnniversaryWeekGoalsChange(moduleKey, weekNum);
       try {
+        const tQ0 =
+          typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
         if (typeof notifyAliyunAnnivRealMetaAfterLocalChange === "function") {
           notifyAliyunAnnivRealMetaAfterLocalChange("anniv-shell:weekGoals");
         }
+        try {
+          const tQ1 =
+            typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+          window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+            queueNotifyMs: Math.round((tQ1 - tQ0) * 10) / 10,
+            queuedAt: Date.now()
+          });
+        } catch (_qp) {}
       } catch (_wgMeta) {}
       rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
       notifyTodaySikaoWeekGoalsOverlayMaybeSync();
@@ -220223,11 +220460,21 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
       entry[listKey] = list;
       mod.weekGoals[key] = finalizeAnniversaryWeekGoalEntryForPersist(entry, Date.now());
-      saveStateAfterAnniversaryWeekChange(moduleKey, weekNum);
+      saveStateAfterAnniversaryWeekGoalsChange(moduleKey, weekNum);
       try {
+        const tQ0 =
+          typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
         if (typeof notifyAliyunAnnivRealMetaAfterLocalChange === "function") {
           notifyAliyunAnnivRealMetaAfterLocalChange("anniv-shell:weekGoals");
         }
+        try {
+          const tQ1 =
+            typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+          window.__weekGoalsSyncPerf = Object.assign({}, window.__weekGoalsSyncPerf || {}, {
+            queueNotifyMs: Math.round((tQ1 - tQ0) * 10) / 10,
+            queuedAt: Date.now()
+          });
+        } catch (_qp) {}
       } catch (_wgMeta) {}
       rerenderAnniversaryTwWeekGoalCard(moduleKey, weekNum);
       notifyTodaySikaoWeekGoalsOverlayMaybeSync();
