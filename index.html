@@ -120839,7 +120839,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203c";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203d";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -142443,7 +142443,7 @@
       };
     }
 
-    function aliyunAnnivRealMergeMetaIntoEnvelope(env, localMeta) {
+    function aliyunAnnivRealMergeMetaIntoEnvelope(env, localMeta, opts) {
       if (!env || !localMeta) return env;
       env.registry = aliyunAnnivRealMergeRegistry(env.registry, localMeta.registry);
       env.archivedKeys = aliyunAnnivRealMergeArchivedKeys(env.archivedKeys, localMeta.archivedKeys);
@@ -142456,11 +142456,44 @@
       /*
        * RMW 上传：第一参当「本机」(preferRemote=false 时冲突保留本机)。
        * 旧写法 Merge(env, local) 会把云端旧 weekGoals 盖过本机刚改的目标/标准。
+       * preserveCloudWeekGoals：非 weekGoals 批次（如 archive）时，周目标严格按 updatedAt 取较新侧，
+       * 避免本机旧壳在 stamp 相等/竞态窗口盖掉他端刚写入的正文。
        */
+      const cloudModulesSnap =
+        opts && opts.preserveCloudWeekGoals
+          ? JSON.parse(JSON.stringify(env.modules || {}))
+          : null;
       env.modules = aliyunAnnivRealMergeModulesShell(
         localMeta.modules || {},
         env.modules || {}
       );
+      if (cloudModulesSnap && env.modules && typeof env.modules === "object") {
+        const mks = Object.keys(env.modules);
+        for (let mi = 0; mi < mks.length; mi++) {
+          const mk = mks[mi];
+          const mergedMod = env.modules[mk];
+          const cloudMod = cloudModulesSnap[mk];
+          if (!mergedMod || !cloudMod) continue;
+          const cGoals = cloudMod.weekGoals && typeof cloudMod.weekGoals === "object" ? cloudMod.weekGoals : null;
+          if (!cGoals) continue;
+          if (!mergedMod.weekGoals || typeof mergedMod.weekGoals !== "object") {
+            mergedMod.weekGoals = cGoals;
+            continue;
+          }
+          const weekKeys = new Set(
+            Object.keys(mergedMod.weekGoals).concat(Object.keys(cGoals))
+          );
+          weekKeys.forEach(function (wk) {
+            const localE = mergedMod.weekGoals[wk];
+            const cloudE = cGoals[wk];
+            if (cloudE == null) return;
+            const lAt = localE && Number(localE.updatedAt) > 0 ? Number(localE.updatedAt) : 0;
+            const cAt = cloudE && Number(cloudE.updatedAt) > 0 ? Number(cloudE.updatedAt) : 0;
+            /* 本机未严格更新 → 保留云端该周（含云端有、本机无） */
+            if (!(lAt > cAt)) mergedMod.weekGoals[wk] = cloudE;
+          });
+        }
+      }
       env.metaUpdatedAt = Math.max(
         Number(env.metaUpdatedAt) || 0,
         Number(localMeta.updatedAt) || 0,
@@ -142959,14 +142992,81 @@
           );
         }
         parseMs = Date.now() - tParse0;
+        const firstEnvelopeUpdatedAt = Number(env && env.envelopeUpdatedAt) || 0;
 
         const tMerge0 = Date.now();
+        const preserveCloudWeekGoals = !batchHasWeekGoalsMeta;
+        function aliyunAnnivRealRebuildFlushEnvFromPayload(rawPayload) {
+          let next = aliyunAnnivRealParseEnvelope(rawPayload);
+          for (let i = 0; i < batch.length; i++) {
+            aliyunAnnivRealApplyMutationToEnvelope(next, batch[i].mutation);
+          }
+          aliyunAnnivRealMergeMetaIntoEnvelope(
+            next,
+            aliyunAnnivRealCloneMetaFromState(),
+            preserveCloudWeekGoals ? { preserveCloudWeekGoals: true } : null
+          );
+          next.roomId = String(cloudSyncRoomId || next.roomId || "");
+          next.envelopeUpdatedAt = Date.now();
+          return next;
+        }
         for (let i = 0; i < batch.length; i++) {
           aliyunAnnivRealApplyMutationToEnvelope(env, batch[i].mutation);
         }
         /* 每次 flush 都把本机 meta 并进信封，避免只改 registry/归档时漏推 */
-        aliyunAnnivRealMergeMetaIntoEnvelope(env, aliyunAnnivRealCloneMetaFromState());
+        aliyunAnnivRealMergeMetaIntoEnvelope(
+          env,
+          aliyunAnnivRealCloneMetaFromState(),
+          preserveCloudWeekGoals ? { preserveCloudWeekGoals: true } : null
+        );
         env.roomId = String(cloudSyncRoomId || env.roomId || "");
+        /*
+         * RMW 竞态：首 GET 与 POST 之间他端可能已写入更新 weekGoals。
+         * 对已有文档再 GET 一次；若云端 envelopeUpdatedAt 相对首 GET 前进，则用新壳重放 mutation，避免旧壳盖写（A1）。
+         */
+        if (!getNotFound) {
+          try {
+            const tRg0 = Date.now();
+            const reGet = await aliyunExpFetchJson(
+              "GET",
+              base + "/smoke/" + encodeURIComponent(docId),
+              null
+            );
+            const reGetMs = Date.now() - tRg0;
+            downloadMs += reGetMs;
+            networkWaitMs += reGetMs;
+            if (reGet.ok && reGet.data && reGet.data.data) {
+              const row2 = reGet.data.data;
+              const attrs2 = row2.attrs || row2;
+              const hasPayload2 =
+                attrs2 &&
+                typeof attrs2 === "object" &&
+                Object.prototype.hasOwnProperty.call(attrs2, "payload");
+              const raw2 = hasPayload2 ? attrs2.payload : attrs2;
+              if (raw2 != null && !(typeof raw2 === "string" && !String(raw2).trim())) {
+                const probe = aliyunAnnivRealParseEnvelope(raw2);
+                const freshAt = Number(probe && probe.envelopeUpdatedAt) || 0;
+                if (freshAt > firstEnvelopeUpdatedAt) {
+                  env = aliyunAnnivRealRebuildFlushEnvFromPayload(raw2);
+                  aliyunAnnivRealAppendLog(
+                    "flush re-GET newer envelopeUpdatedAt " +
+                      firstEnvelopeUpdatedAt +
+                      "→" +
+                      freshAt +
+                      "；重放 mutation 防盖写 weekGoals"
+                  );
+                }
+              }
+            }
+          } catch (_reget) {
+            try {
+              console.warn(
+                "[aliyun-anniv-real] flush re-GET skipped",
+                _reget && _reget.message ? _reget.message : _reget
+              );
+            } catch (_c) {}
+          }
+        }
         env.envelopeUpdatedAt = Date.now();
         mergeMs = Date.now() - tMerge0;
         try {
