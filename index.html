@@ -21693,7 +21693,7 @@
       flex-direction: row;
       align-items: center;
       justify-content: center;
-      gap: calc(6px * var(--ce-s));
+      gap: calc(4px * var(--ce-s));
       flex: 0 0 auto;
       align-self: center;
       width: fit-content;
@@ -21702,15 +21702,15 @@
       height: auto;
       min-height: calc(34px * var(--ce-s));
       margin: 0;
-      padding: calc(4px * var(--ce-s)) calc(8px * var(--ce-s)) calc(4px * var(--ce-s)) calc(10px * var(--ce-s));
+      padding: calc(4px * var(--ce-s)) calc(5px * var(--ce-s)) calc(4px * var(--ce-s)) calc(6px * var(--ce-s));
       box-sizing: border-box;
       border-radius: 999px;
       border: 1px solid #b8862e;
       background: linear-gradient(180deg, #fffdf8 0%, #fff4dc 52%, #ffe7bf 100%);
       color: #8f520e;
       font-family: inherit;
-      font-size: calc(13px * var(--ce-s));
-      font-weight: 800;
+      font-size: calc(13px * 1.15 * var(--ce-s));
+      font-weight: 900;
       font-style: normal;
       line-height: 1.2;
       letter-spacing: 0;
@@ -21736,7 +21736,8 @@
       text-overflow: clip;
       white-space: nowrap;
       pointer-events: none;
-      font-weight: 800;
+      font-size: calc(13px * 1.15 * var(--ce-s));
+      font-weight: 900;
       font-style: normal;
     }
     #celebrateChip .celebrate-chip__count {
@@ -121006,7 +121007,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203k";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261203l";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -138206,6 +138207,12 @@
         for (let i = 0; i < batch.length; i++) {
           aliyunDoneRealApplyMutationToEnvelope(env, batch[i].mutation);
         }
+        /* 庆祝挂在 Done 信封上。POST 前并上本机 clicks，避免首 GET 的旧壳盖掉本机已有记录 */
+        try {
+          if (typeof mergeCelebrateForSync === "function" && state && state.celebrate) {
+            env.celebrate = mergeCelebrateForSync(env.celebrate, state.celebrate);
+          }
+        } catch (_ceFlushUnion) {}
         env.roomId = String(cloudSyncRoomId || env.roomId || "");
         env.envelopeUpdatedAt = Date.now();
         mergeMs = Date.now() - tMerge0;
@@ -138388,6 +138395,7 @@
           let localMiss = 0;
           let tombPending = 0;
           let outcomeGap = 0;
+          let celebrateGap = 0;
           try {
             const locIds = Object.create(null);
             const locByIdGap = Object.create(null);
@@ -138416,12 +138424,18 @@
             Object.keys(rTombs).forEach(function (tid) {
               if (locIds[tid]) tombPending += 1;
             });
+            if (typeof celebrateClickIdsOnlyIn === "function") {
+              celebrateGap =
+                celebrateClickIdsOnlyIn(state && state.celebrate, envEarly && envEarly.celebrate).length +
+                celebrateClickIdsOnlyIn(envEarly && envEarly.celebrate, state && state.celebrate).length;
+            }
           } catch (_gap) {
             localMiss = 0;
             tombPending = 0;
             outcomeGap = 0;
+            celebrateGap = 0;
           }
-          if (!localMiss && !tombPending && !outcomeGap) {
+          if (!localMiss && !tombPending && !outcomeGap && !celebrateGap) {
             ok = true;
             logSyncNoDataChangeSkipRender("done");
             aliyunDoneRealAppendLog("拉取无变化，跳过 merge/render");
@@ -138434,6 +138448,8 @@
               tombPending +
               " outcomeGap=" +
               outcomeGap +
+              " celebrateGap=" +
+              celebrateGap +
               " → 继续 merge"
           );
         }
@@ -138855,6 +138871,11 @@
           } catch (_cePersist) {}
           cloudSyncSuppressPush = prevSuppressCe;
         }
+        try {
+          if (typeof scheduleCelebrateRepairIfLocalAhead === "function") {
+            scheduleCelebrateRepairIfLocalAhead(env && env.celebrate);
+          }
+        } catch (_ceRepair) {}
       } catch (err) {
         errMsg = err && err.message ? err.message : String(err);
         aliyunDoneRealAppendLog("拉取失败: " + errMsg);
@@ -155253,6 +155274,45 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (!Object.prototype.hasOwnProperty.call(clicks, id)) clicks[id] = R.clicks[id];
       });
       return { clicks: clicks };
+    }
+
+    /** 只列出 source 有、other 没有的庆祝 id。不删除任何一侧 */
+    function celebrateClickIdsOnlyIn(sourceVal, otherVal) {
+      const src = normalizeCelebrateValue(sourceVal);
+      const other = normalizeCelebrateValue(otherVal);
+      const only = [];
+      Object.keys(src.clicks).forEach(function (id) {
+        if (!Object.prototype.hasOwnProperty.call(other.clicks, id)) only.push(id);
+      });
+      return only;
+    }
+
+    /** 云端信封缺本机庆祝记录时补推一次。已有 celebrate 操作在排队则不重复排 */
+    function scheduleCelebrateRepairIfLocalAhead(envelopeCelebrate) {
+      if (typeof scheduleNotifyAliyunDoneRealCelebrate !== "function") return false;
+      let ahead = [];
+      try {
+        ahead = celebrateClickIdsOnlyIn(state && state.celebrate, envelopeCelebrate);
+      } catch (_ceAhead) {
+        return false;
+      }
+      if (!ahead.length) return false;
+      let queued = false;
+      try {
+        queued =
+          typeof aliyunDoneRealQueue !== "undefined" &&
+          aliyunDoneRealQueue.some(function (q) {
+            return q && q.mutation && q.mutation.op === "celebrate";
+          });
+      } catch (_ceQ) {
+        queued = false;
+      }
+      if (queued) return false;
+      try {
+        aliyunDoneRealAppendLog("celebrate repair: local ahead " + ahead.length + "，补推并集");
+      } catch (_ceLog) {}
+      scheduleNotifyAliyunDoneRealCelebrate("celebrate-repair");
+      return true;
     }
 
     function ensureCelebrateState() {
