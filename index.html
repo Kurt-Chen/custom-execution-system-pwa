@@ -7567,6 +7567,35 @@
       }
     }
 
+    /*
+     * 右轨放不下横向英文时：拿掉英文列、左侧淡分隔线和为英文放宽的卡宽。
+     * 行动卡回到加英文前的 max-width，位置仍由右轨锚点决定（与其它轮播卡同一套）。
+     * 断点与执行意图上下英文一致；≥1920 以及 1800–1919 的矮窗（主栏已收窄、卡放得下）不进。
+     */
+    @media (min-width: 768px) and (max-width: 1799px) and (pointer: fine),
+      (min-width: 1800px) and (max-width: 1919px) and (min-height: 1001px) and (pointer: fine) {
+      .done-desktop-quick-rail__en,
+      .done-desktop-quick-rail__en::before {
+        display: none !important;
+        content: none !important;
+        width: 0 !important;
+        min-width: 0 !important;
+        height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        flex: 0 0 0px !important;
+      }
+
+      .done-desktop-quick-rail[data-view="action"] {
+        max-width: min(420px, calc(100vw - 24px));
+      }
+
+      .done-desktop-quick-rail.is-compact-90[data-view="action"] {
+        zoom: 1;
+      }
+    }
+
     /* 窄屏即使曾在电脑端展开，也不要把侧栏露到手机布局上 */
     @media (max-width: 767px) {
       .done-desktop-quick-rail,
@@ -19165,10 +19194,15 @@
 
     /*
      * 平板：执行意图卡片上方 / 下方各一句英文。不进卡片内部。
-     * 横屏左栏与竖屏平板都显示；电脑 fine、手机竖屏不进。
+     * 横屏左栏与竖屏平板都显示。
+     * 右轨放不下横向英文的电脑视口（主栏几乎占满，或 40vw 主栏右隙小于行动卡）
+     * 用同一套字号/颜色/斜体/上下分布；右隙够放 100% 行动卡的宽屏不进。
+     * 手机竖屏不进。
      */
     @media (min-width: 1024px) and (orientation: landscape) and (pointer: coarse),
-      (min-width: 768px) and (pointer: coarse) and (orientation: portrait) {
+      (min-width: 768px) and (pointer: coarse) and (orientation: portrait),
+      (min-width: 768px) and (max-width: 1799px) and (pointer: fine),
+      (min-width: 1800px) and (max-width: 1919px) and (min-height: 1001px) and (pointer: fine) {
       #todayPlanPanel:not(.is-collapsed)
         #todayPlanPanelOtherSection.is-smart-collapsed
         + #todayPlanImplIntentHost {
@@ -121223,7 +121257,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261204f";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261204g";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -241018,6 +241052,12 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       rail.dataset.boundDesktopQuickRail = "1";
 
       const DESKTOP_RAIL_MQ = "(min-width: 768px) and (pointer: fine)";
+      /*
+       * 与执行意图上下英文的 CSS 断点一致：右隙装不下 100% 行动卡时，
+       * 不放宽、不 zoom、不左移，英文改由执行意图卡上下展示。
+       */
+      const NARROW_DESKTOP_RAIL_MQ =
+        "(min-width: 768px) and (max-width: 1799px) and (pointer: fine), (min-width: 1800px) and (max-width: 1919px) and (min-height: 1001px) and (pointer: fine)";
       const toggleBtn = document.getElementById("doneDesktopQuickRailToggle");
       const shellEl = document.getElementById("doneDesktopQuickRailShell");
       const chevron = rail.querySelector(".done-desktop-quick-rail__toggle-chevron");
@@ -241075,6 +241115,15 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         try {
           return window.matchMedia(DESKTOP_RAIL_MQ).matches;
         } catch (_m) {
+          return false;
+        }
+      }
+
+      /** 右轨放不下横向英文的电脑视口。只读 matchMedia，不新增监听。 */
+      function isNarrowDesktopQuickRailViewport() {
+        try {
+          return window.matchMedia(NARROW_DESKTOP_RAIL_MQ).matches;
+        } catch (_narrow) {
           return false;
         }
       }
@@ -241299,6 +241348,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         rail.style.left = Math.round(leftCss) + "px";
         rail.style.top = Math.round(topCss) + "px";
 
+        const narrowDesktop = isNarrowDesktopQuickRailViewport();
         if (shellEl && doneDesktopQuickRailExpanded) {
           let toggleWVisual = 18 * zoom;
           if (toggleBtn) {
@@ -241308,8 +241358,11 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           const safe = 8 * zoom;
           const availVisual = viewLeft + viewW - (anchor.leftVisual + toggleWVisual) - safe;
           const availCss = Math.max(72, availVisual / zoom);
-          /* 仅行动卡放宽到内容宽度；其它轮播卡仍按右轨空隙钳制 */
-          if (doneDesktopQuickRailView === "action") {
+          /*
+           * 宽屏行动卡放宽到英文内容宽度。
+           * 窄屏与其它轮播卡同一右轨空隙，避免为英文把整卡向左推入主栏。
+           */
+          if (doneDesktopQuickRailView === "action" && !narrowDesktop) {
             const capCss = Math.max(availCss, Math.min(920, (viewW - 16) / zoom));
             shellEl.style.maxWidth = Math.round(capCss) + "px";
           } else {
@@ -241318,8 +241371,13 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         } else if (shellEl) {
           shellEl.style.maxWidth = "";
         }
-        syncDesktopActionCompactScale(viewW, viewLeft, anchor.leftVisual);
-        nudgeDesktopActionRailIntoView(zoom, viewW, viewLeft);
+        if (narrowDesktop) {
+          lastQuickRailCompactKey = "";
+          if (rail.classList.contains("is-compact-90")) rail.classList.remove("is-compact-90");
+        } else {
+          syncDesktopActionCompactScale(viewW, viewLeft, anchor.leftVisual);
+          nudgeDesktopActionRailIntoView(zoom, viewW, viewLeft);
+        }
       }
 
       let lastQuickRailTabletMode = null;
