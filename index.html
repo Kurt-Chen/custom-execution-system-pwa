@@ -7481,7 +7481,7 @@
         justify-content: center;
         min-width: 0;
         margin: 0;
-        padding: 0 16px 0 14px;
+        padding: 0 12px 0 2px;
         box-sizing: border-box;
         pointer-events: none;
         user-select: none;
@@ -7496,8 +7496,8 @@
         width: max-content;
         max-width: 100%;
         font-family: "Segoe UI", "Arial", "Helvetica Neue", sans-serif;
-        /* 相对上一版 28px 放大 15%；两行继承同一字号 */
-        font-size: calc(28px * 1.15);
+        /* 恢复放大前已确认的 28px；两行继承同一字号 */
+        font-size: 28px;
         font-weight: 800;
         font-style: italic;
         font-synthesis: weight style;
@@ -7528,6 +7528,14 @@
 
       .done-desktop-quick-rail__en-line--suck {
         color: #f36b00;
+      }
+
+      /*
+       * 小屏电脑：右轨放不下 100% 行动卡时，整卡 zoom 0.9。
+       * 含胶囊、中英文、装饰线、按钮与圆点，保持宽高比。大屏不加此类。
+       */
+      .done-desktop-quick-rail.is-compact-90[data-view="action"] {
+        zoom: 0.9;
       }
     }
 
@@ -121126,7 +121134,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261204b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261204c";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -240925,34 +240933,30 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const shellEl = document.getElementById("doneDesktopQuickRailShell");
       const chevron = rail.querySelector(".done-desktop-quick-rail__toggle-chevron");
       let railPosRaf = 0;
-      let lastQuickRailActionFitKey = "";
+      let lastQuickRailCompactKey = "";
 
       /**
-       * 行动卡英文两行共用一个字号。右轨放得下就用设计字号；
-       * 放不下时按同一比例缩小，仍保持单行且两行相等。仅视口宽度/缩放变化时测量。
+       * 右轨可用宽度装得下行动卡则保持 100%。
+       * 装不下才整卡 zoom 0.9（CSS），不单缩英文字号。
+       * 只在可用宽度或视图变化时量一次，避免滚动热路径反复布局。
        */
-      function fitDesktopActionEnglish(zoom, viewW, viewLeft) {
-        if (doneDesktopQuickRailView !== "action" || !doneDesktopQuickRailExpanded) return;
-        const enText = rail.querySelector(".done-desktop-quick-rail__en-text");
-        if (!enText) return;
-        const key = String(Math.round(viewW)) + ":" + String(Math.round(zoom * 100));
-        if (key === lastQuickRailActionFitKey) return;
-        const rect = rail.getBoundingClientRect();
-        if (!(rect.width > 0)) return;
-        lastQuickRailActionFitKey = key;
-        enText.style.fontSize = "";
-        const rect2 = rail.getBoundingClientRect();
-        const limitRight = viewLeft + viewW - 8;
-        const overflow = rect2.right - limitRight;
-        if (overflow <= 1) return;
-        const enW = enText.getBoundingClientRect().width;
-        if (!(enW > 40)) return;
-        const cssSize = parseFloat(getComputedStyle(enText).fontSize) || 32.2;
-        const room = enW - overflow;
-        if (room >= 120) {
-          const scaled = Math.max(22, Math.round((cssSize * room) / enW));
-          if (scaled < cssSize - 0.5) enText.style.fontSize = scaled + "px";
+      function syncDesktopActionCompactScale(viewW, viewLeft, anchorLeftVisual) {
+        const actionOpen = doneDesktopQuickRailView === "action" && doneDesktopQuickRailExpanded;
+        if (!actionOpen) {
+          lastQuickRailCompactKey = "";
+          if (rail.classList.contains("is-compact-90")) rail.classList.remove("is-compact-90");
+          return;
         }
+        const available = viewLeft + viewW - anchorLeftVisual - 8;
+        const key = String(Math.round(available));
+        if (key === lastQuickRailCompactKey) return;
+        const rect = rail.getBoundingClientRect();
+        if (!(rect.width > 0) || !(available > 0)) return;
+        lastQuickRailCompactKey = key;
+        const compact = rail.classList.contains("is-compact-90");
+        const natural = compact ? rect.width / 0.9 : rect.width;
+        const need = natural > available + 4;
+        if (need !== compact) rail.classList.toggle("is-compact-90", need);
       }
 
       /** 缩小后仍超出视口时，只把这张行动卡左移到完全可见，不改其它视图的锚点。 */
@@ -241225,7 +241229,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         } else if (shellEl) {
           shellEl.style.maxWidth = "";
         }
-        fitDesktopActionEnglish(zoom, viewW, viewLeft);
+        syncDesktopActionCompactScale(viewW, viewLeft, anchor.leftVisual);
         nudgeDesktopActionRailIntoView(zoom, viewW, viewLeft);
       }
 
