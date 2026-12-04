@@ -121350,7 +121350,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261204i";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261204j";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -140550,7 +140550,11 @@
        */
       let toWrite = next;
       if (prev && typeof mergeHabitCheckinValueForSync === "function") {
-        toWrite = mergeHabitCheckinValueForSync(prev, next);
+        toWrite = mergeHabitCheckinValueForSync(
+          prev,
+          next,
+          (aliyunHabitRealParseSlotId(id) || {}).habitKey
+        );
         if (!toWrite || typeof toWrite !== "object") toWrite = next;
         const mergedTs = Math.max(aliyunHabitRealSlotTs(toWrite), nextTs);
         if (mergedTs > 0) toWrite.revisedAt = mergedTs;
@@ -142491,6 +142495,8 @@
       let errMsg = "";
       let mergedCount = 0;
       let tombstoneApplied = 0;
+      let tabataForgeDrops = [];
+      let tabataCheckinRepaired = false;
       try {
         aliyunForgeRealAppendLog("拉取 Forge docId=" + docId);
         const tDl0 = Date.now();
@@ -142581,6 +142587,30 @@
             delete localById[tid];
             tombstoneApplied += 1;
           }
+          try {
+            let tabataTouched = false;
+            for (let ti = 0; ti < remoteIds.length; ti++) {
+              if (String(remoteIds[ti] || "").indexOf("tabata-forge-") === 0) {
+                tabataTouched = true;
+                break;
+              }
+            }
+            if (!tabataTouched) {
+              for (let tj = 0; tj < tombIds.length; tj++) {
+                if (String(tombIds[tj] || "").indexOf("tabata-forge-") === 0) {
+                  tabataTouched = true;
+                  break;
+                }
+              }
+            }
+            if (tabataTouched && typeof reconcileAllTabataForgeIntoCheckins === "function") {
+              tabataCheckinRepaired = !!reconcileAllTabataForgeIntoCheckins({
+                skipNotify: true,
+                notifyHabit: true,
+                droppedIds: tabataForgeDrops
+              });
+            }
+          } catch (_tabataPullRepair) {}
           if (env.settings && typeof env.settings === "object") {
             try {
               settingsChanged = !!aliyunForgeRealApplyRemoteSettings(env.settings);
@@ -142598,13 +142628,15 @@
             !!settingsChanged &&
             !mergedCount &&
             !tombstoneApplied &&
+            !tabataCheckinRepaired &&
+            !tabataForgeDrops.length &&
             aliyunForgeRealLastSettingsApply &&
             aliyunForgeRealLastSettingsApply.dreamChanged &&
             !aliyunForgeRealLastSettingsApply.forgeChanged;
           if (dreamOnlySettings) {
             /* 仅梦想小时变化：轻量落盘，不脏 done、不跑日周最低 hygiene / 首页切片 */
             saveState({ lists: ["forge"], skipUiPaintDirty: true });
-          } else if (mergedCount || tombstoneApplied || settingsChanged) {
+          } else if (mergedCount || tombstoneApplied || settingsChanged || tabataCheckinRepaired || tabataForgeDrops.length) {
             if (uiPaintDirty == null) {
               uiPaintDirty = {};
               if (typeof UI_PAINT_SLICE_KEYS !== "undefined") {
@@ -142624,6 +142656,16 @@
           }
         } finally {
           aliyunForgeRealSuppressPush = false;
+        }
+        if (tabataForgeDrops.length && typeof notifyAliyunForgeRealTombstone === "function") {
+          for (let di = 0; di < tabataForgeDrops.length; di++) {
+            try {
+              notifyAliyunForgeRealTombstone("tabata-dedupe", tabataForgeDrops[di], {
+                id: tabataForgeDrops[di],
+                deleted: true
+              });
+            } catch (_tabataTombN) {}
+          }
         }
         mergeMs = Date.now() - tMerge0;
         try {
@@ -156169,6 +156211,115 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return false;
     }
 
+
+    /**
+     * Tabata 的一次打卡是稳定序号（tabata-forge-日期-N），不是一枚打卡钟。
+     * 其它习惯仍按 stamps 并集保留上午+晚间；Tabata 若同样并集，同一次打卡的两个时钟会被加成两次，
+     * 再被补行逻辑写成多余的 Forge Log 和 +1。
+     */
+    function tabataCheckinSeries(val) {
+      if (val === true) {
+        return { times: 1, stamps: [], revisedAt: 0, checked: true, cleared: false, raw: { times: 1 } };
+      }
+      if (!val || typeof val !== "object") {
+        return { times: 0, stamps: [], revisedAt: 0, checked: false, cleared: false, raw: val };
+      }
+      const cleared = isHabitCheckinClearedMarker(val);
+      const stamps = normalizeHabitCheckinStampsList(val.stamps);
+      const timesN = Number(val.times);
+      let times = 0;
+      if (!cleared) {
+        if (Number.isFinite(timesN) && timesN >= 1) times = Math.floor(timesN);
+        else if (stamps.length) times = stamps.length;
+      }
+      return {
+        times: times,
+        stamps: stamps,
+        revisedAt: getHabitCheckinRevisionTime(val),
+        checked: !cleared && times >= 1,
+        cleared: cleared,
+        raw: val
+      };
+    }
+
+    function tabataStampListIsPrefix(shorter, longer) {
+      if (!shorter.length || shorter.length > longer.length) return false;
+      for (let i = 0; i < shorter.length; i++) {
+        if (shorter[i] !== longer[i]) return false;
+      }
+      return true;
+    }
+
+    function tabataStampsAreSubset(smaller, larger) {
+      if (!smaller.length) return false;
+      const seen = Object.create(null);
+      for (let i = 0; i < larger.length; i++) seen[larger[i]] = true;
+      for (let j = 0; j < smaller.length; j++) {
+        if (!seen[smaller[j]]) return false;
+      }
+      return true;
+    }
+
+    function tabataSeriesIsSame(a, b) {
+      if (a.stamps.length && b.stamps.length) {
+        return tabataStampListIsPrefix(a.stamps, b.stamps) || tabataStampListIsPrefix(b.stamps, a.stamps);
+      }
+      return !a.stamps.length && !b.stamps.length;
+    }
+
+    function tabataSeriesIsReduce(newer, older) {
+      if (!(newer.times < older.times)) return false;
+      if (newer.stamps.length && older.stamps.length) {
+        return tabataStampListIsPrefix(newer.stamps, older.stamps);
+      }
+      return !newer.stamps.length && !older.stamps.length;
+    }
+
+    function tabataCheckedValueFromSeries(series) {
+      const src = series.raw && typeof series.raw === "object" ? Object.assign({}, series.raw) : {};
+      delete src.cleared;
+      src.times = series.times;
+      if (series.stamps.length) {
+        src.stamps = series.stamps.length > series.times ? series.stamps.slice(0, series.times) : series.stamps.slice();
+        src.stampAt = src.stamps[0];
+      } else {
+        delete src.stamps;
+      }
+      if (series.revisedAt > 0) src.revisedAt = series.revisedAt;
+      return src;
+    }
+
+    function mergeTabataCheckinValueForSync(localVal, remoteVal) {
+      const A = tabataCheckinSeries(localVal);
+      const B = tabataCheckinSeries(remoteVal);
+      if (!A.checked && !B.checked) {
+        if (A.cleared && A.revisedAt >= B.revisedAt) return localVal;
+        if (B.cleared) return remoteVal;
+        if (A.cleared) return localVal;
+        return false;
+      }
+      if (A.checked && !B.checked) {
+        if (B.cleared && B.revisedAt > A.revisedAt && A.revisedAt > 0) return remoteVal;
+        return tabataCheckedValueFromSeries(A);
+      }
+      if (B.checked && !A.checked) {
+        if (A.cleared && A.revisedAt > B.revisedAt && B.revisedAt > 0) return localVal;
+        return tabataCheckedValueFromSeries(B);
+      }
+      const newer = A.revisedAt === B.revisedAt ? null : A.revisedAt > B.revisedAt ? A : B;
+      const older = newer === A ? B : newer === B ? A : null;
+      if (tabataSeriesIsSame(A, B)) {
+        if (newer && older && tabataSeriesIsReduce(newer, older)) return tabataCheckedValueFromSeries(newer);
+        const longer =
+          A.times > B.times ? A : B.times > A.times ? B : A.stamps.length >= B.stamps.length ? A : B;
+        return tabataCheckedValueFromSeries(longer);
+      }
+      if (newer) return tabataCheckedValueFromSeries(newer);
+      if (tabataStampsAreSubset(A.stamps, B.stamps) && A.times < B.times) return tabataCheckedValueFromSeries(A);
+      if (tabataStampsAreSubset(B.stamps, A.stamps) && B.times < A.times) return tabataCheckedValueFromSeries(B);
+      return tabataCheckedValueFromSeries(A.times >= B.times ? A : B);
+    }
+
     /**
      * 同一习惯、同一日：
      * - 任一侧有 revisedAt：按修订戳 LWW（缺省视为 0；避免「仅一侧有戳时落入分数并集、本机伪赢」）。
@@ -156176,7 +156327,10 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
      * - 两侧都无修订戳：已打卡优先；两端都已打卡则取较大累计。
      * - cleared + revisedAt 可覆盖对端勾选（支持跨设备减次/取消）。
      */
-    function mergeHabitCheckinValueForSync(localVal, remoteVal) {
+    function mergeHabitCheckinValueForSync(localVal, remoteVal, habitKeyOpt) {
+      if (habitKeyOpt === "tabata" || (typeof isTabataHabitKey === "function" && isTabataHabitKey(habitKeyOpt))) {
+        return mergeTabataCheckinValueForSync(localVal, remoteVal);
+      }
       if (localVal === true) localVal = { times: 1 };
       if (remoteVal === true) remoteVal = { times: 1 };
       const revL = getHabitCheckinRevisionTime(localVal);
@@ -156381,7 +156535,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         const day = {};
         keys.forEach((k) => {
           if (k === "dailyThreeWinsDoneSuppressed") return;
-          day[k] = mergeHabitCheckinValueForSync(a[k], b[k]);
+          day[k] = mergeHabitCheckinValueForSync(a[k], b[k], k);
         });
         /*
          * dailyThreeWinsDoneSuppressed = 用户删过 Done 镜像，须跨端保留（OR）。
@@ -165261,9 +165415,56 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return Math.max(sum, countHabitDoneStampRowsLifetime(habitKey));
     }
 
+
+    /**
+     * Tabata 累计以打卡槽次数为准（修复后与真实行一致）。
+     * 同一序号的重复行不再另加。槽位被冲掉时，才用有真实时刻的行数兜底。
+     */
+    function sumTabataAuthoritativeLifetime() {
+      const byDate = Object.create(null);
+      const done = Array.isArray(state.done) ? state.done : [];
+      for (let i = 0; i < done.length; i++) {
+        const item = done[i];
+        if (typeof isTabataForgeDoneItem !== "function" || !isTabataForgeDoneItem(item)) continue;
+        const n = tabataForgePunchIndexFromItem(item);
+        if (n < 1 || !(typeof tabataForgeRowRealStamp === "function" && tabataForgeRowRealStamp(item) > 0)) continue;
+        const d =
+          (item.forgeBodyMeta && item.forgeBodyMeta.dateKey) ||
+          (item.habitMeta && item.habitMeta.date) ||
+          "";
+        if (!d) continue;
+        if (!byDate[d]) byDate[d] = Object.create(null);
+        byDate[d][n] = true;
+      }
+      let sum = 0;
+      const seen = Object.create(null);
+      const hc = state.habitCheckins && typeof state.habitCheckins === "object" ? state.habitCheckins : {};
+      const hd = Object.keys(hc);
+      for (let hi = 0; hi < hd.length; hi++) {
+        const d = hd[hi];
+        const day = hc[d];
+        if (!day || typeof day !== "object") continue;
+        const times = getSimpleHabitStampTimes(day.tabata);
+        if (times > 0) {
+          seen[d] = true;
+          sum += times;
+        }
+      }
+      const dates = Object.keys(byDate);
+      for (let di = 0; di < dates.length; di++) {
+        const d = dates[di];
+        if (seen[d]) continue;
+        sum += Object.keys(byDate[d]).length;
+      }
+      return sum;
+    }
+
     function getHabitLifetimeDisplayNumber(habitKey) {
       if (!habitKey) {
         return 0;
+      }
+      if (habitKey === "tabata" || (typeof isTabataHabitKey === "function" && isTabataHabitKey(habitKey))) {
+        return sumTabataAuthoritativeLifetime();
       }
       if (habitKey === "weightAndBodyFat") {
         return Math.max(
@@ -166328,6 +166529,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       if (!state.habitCheckins[dateStr]) state.habitCheckins[dateStr] = {};
       const intentional = Boolean(opts && opts.intentional);
       const prev = state.habitCheckins[dateStr][habitKey];
+      /* Tabata 不能走「行数 + 全部时钟并集」：那会把一次打卡的多个时钟写成多次 */
+      if (typeof isTabataHabitKey === "function" && isTabataHabitKey(habitKey)) {
+        reconcileTabataCheckinWithForgeRows(
+          dateStr,
+          intentional ? { skipNotify: true, intentional: true } : { skipNotify: true }
+        );
+        return;
+      }
       const rows = getHabitDoneRowsForDay(habitKey, dateStr);
       /* Done 被裁成近期分片或尚未补回时，禁止用「0 行」把已打卡写成未打卡 */
       if (!intentional && rows.length === 0 && isHabitCheckinValueChecked(prev)) {
@@ -166518,7 +166727,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           rows.length === 0 || nextVal === false ? false : nextVal
         );
       } else {
-        state.habitCheckins[dateStr][habitKey] = mergeHabitCheckinValueForSync(prev, nextVal);
+        state.habitCheckins[dateStr][habitKey] = mergeHabitCheckinValueForSync(prev, nextVal, habitKey);
       }
     }
 
@@ -166855,6 +167064,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     function dropTabataForgeDoneItem(item, opts) {
       if (!item || item.id == null) return;
       const id = item.id;
+      if (opts && Array.isArray(opts.droppedIds)) opts.droppedIds.push(String(id));
       try {
         recordSyncTombstone(id);
       } catch (_ts) {}
@@ -166998,47 +167208,193 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       if (!(opts && opts.skipNotify)) refreshTabataForgeLogList();
     }
 
+    function tabataForgeRowRealStamp(item) {
+      if (!item || typeof item !== "object") return 0;
+      const hm = item.habitMeta;
+      const s = hm ? Number(hm.stampAt) : NaN;
+      if (
+        Number.isFinite(s) &&
+        s > 0 &&
+        (typeof isSyntheticHabitNoonAt !== "function" || !isSyntheticHabitNoonAt(s))
+      ) {
+        return s;
+      }
+      const c = Number(item.completedAt);
+      if (
+        Number.isFinite(c) &&
+        c > 0 &&
+        (typeof isSyntheticHabitNoonAt !== "function" || !isSyntheticHabitNoonAt(c))
+      ) {
+        return c;
+      }
+      return 0;
+    }
+
+    function tabataRowIsNewerThanCheckin(row, checkinRev) {
+      const rowTs = Math.max(
+        tabataForgeRowRealStamp(row),
+        Number(row && row.updatedAt) || 0,
+        Number(row && row.completedAt) || 0
+      );
+      return rowTs >= (Number(checkinRev) || 0);
+    }
+
     /**
-     * 少不覆盖多：打卡次数与 Forge 行取较大值。
-     * 缺的第 N 次补一行；已有行不另建。撤销后最高次数下降，不会把已删的下一次补回来。
+     * 一次打卡对应一个稳定序号，不按打卡钟个数累加，也不再按膨胀后的 times 补 Forge 行。
+     * 有真实时刻的行才算一次；中午占位行直接丢掉。
+     * 次数高于真实行数：收回多余次数。真实行更新且更多：少不覆盖多，把次数抬到行数。
+     * 打卡修订更新、多出来的行更旧：视为已撤销，丢掉这些行。
      */
     function reconcileTabataCheckinWithForgeRows(dateStr, opts) {
       if (!dateStr) return false;
+      opts = opts && typeof opts === "object" ? opts : {};
       const rows = findTabataForgePunchRows(dateStr, 0);
-      const have = Object.create(null);
-      let maxIdx = 0;
+      const best = Object.create(null);
+      const dropList = [];
       for (let i = 0; i < rows.length; i++) {
-        const n = tabataForgePunchIndexFromItem(rows[i]);
-        if (n < 1) continue;
-        have[n] = true;
-        if (n > maxIdx) maxIdx = n;
+        const row = rows[i];
+        const n = tabataForgePunchIndexFromItem(row);
+        const stamp = tabataForgeRowRealStamp(row);
+        if (n < 1 || !(stamp > 0)) {
+          dropList.push(row);
+          continue;
+        }
+        const prev = best[n];
+        if (!prev) {
+          best[n] = { row: row, stamp: stamp };
+          continue;
+        }
+        const prevStable = String(prev.row.id) === tabataForgeStableId(dateStr, n);
+        const curStable = String(row.id) === tabataForgeStableId(dateStr, n);
+        if (curStable && !prevStable) {
+          dropList.push(prev.row);
+          best[n] = { row: row, stamp: stamp };
+        } else {
+          dropList.push(row);
+        }
       }
       if (!state.habitCheckins || typeof state.habitCheckins !== "object") state.habitCheckins = {};
       if (!state.habitCheckins[dateStr] || typeof state.habitCheckins[dateStr] !== "object") {
-        if (maxIdx < 1) return false;
         state.habitCheckins[dateStr] = {};
       }
       const day = state.habitCheckins[dateStr];
-      const cur = getSimpleHabitStampTimes(day[TABATA_HABIT_KEY]);
-      const target = Math.max(cur, maxIdx);
+      const curVal = day[TABATA_HABIT_KEY];
+      const cleared = typeof isHabitCheckinClearedMarker === "function" && isHabitCheckinClearedMarker(curVal);
+      const curTimes = getSimpleHabitStampTimes(curVal);
+      const curRev =
+        typeof getHabitCheckinRevisionTime === "function" ? getHabitCheckinRevisionTime(curVal) : 0;
+      let anchored = Object.keys(best)
+        .map(function (k) {
+          return Number(k);
+        })
+        .filter(function (n) {
+          return n >= 1;
+        })
+        .sort(function (a, b) {
+          return a - b;
+        });
+      let keepIndexes = anchored.slice();
+      let tailStamps = [];
+      let bumpRev = false;
+      if (cleared && curTimes < 1) {
+        keepIndexes = [];
+        for (let ri = 0; ri < rows.length; ri++) dropList.push(rows[ri]);
+      } else if (anchored.length >= 1 && curTimes > anchored.length) {
+        const prevForTail =
+          curVal && Array.isArray(curVal.stamps) ? normalizeHabitCheckinStampsList(curVal.stamps) : [];
+        const rowSet = Object.create(null);
+        let latest = 0;
+        for (let ai = 0; ai < anchored.length; ai++) {
+          const st = best[anchored[ai]].stamp;
+          rowSet[st] = true;
+          if (st > latest) latest = st;
+        }
+        if (prevForTail.length) {
+          for (let pi = 0; pi < prevForTail.length; pi++) {
+            const t = prevForTail[pi];
+            /* 比现有行更晚、且还没有行的钟，可能是尚未同步下来的下一次，保留 */
+            if (!rowSet[t] && t > latest) tailStamps.push(t);
+          }
+        }
+        keepIndexes = anchored.slice();
+        if (curTimes !== anchored.length + tailStamps.length) bumpRev = true;
+      } else if (anchored.length > curTimes) {
+        const extraNewer = anchored.some(function (n) {
+          if (n <= curTimes) return false;
+          return !(curRev > 0) || tabataRowIsNewerThanCheckin(best[n].row, curRev);
+        });
+        if (extraNewer) {
+          keepIndexes = anchored.slice();
+          bumpRev = true;
+        } else {
+          keepIndexes = [];
+          for (let ai = 0; ai < anchored.length; ai++) {
+            const n = anchored[ai];
+            if (n <= curTimes) keepIndexes.push(n);
+            else dropList.push(best[n].row);
+          }
+        }
+      }
+      const keepRow = Object.create(null);
+      for (let ki = 0; ki < keepIndexes.length; ki++) {
+        const slot = best[keepIndexes[ki]];
+        if (slot) keepRow[slot.row.id] = true;
+      }
       let changed = false;
-      if (target > cur) {
-        const prev = day[TABATA_HABIT_KEY];
-        const next = prev && typeof prev === "object" ? Object.assign({}, prev) : {};
-        next.times = target;
-        day[TABATA_HABIT_KEY] = stampHabitCheckinRevision(next);
+      const seenDrop = Object.create(null);
+      for (let di = 0; di < dropList.length; di++) {
+        const row = dropList[di];
+        if (!row || row.id == null || seenDrop[row.id] || keepRow[row.id]) continue;
+        seenDrop[row.id] = true;
+        dropTabataForgeDoneItem(row, opts);
         changed = true;
       }
-      const skipNotify = !!(opts && opts.skipNotify);
-      for (let n = 1; n <= target; n++) {
-        if (have[n]) continue;
-        upsertTabataForgeLogPunch(dateStr, n, 0, {
-          skipNotify: skipNotify,
-          skipCelebrate: true,
-          userInitiated: false
-        });
-        have[n] = true;
-        changed = true;
+      if (cleared && curTimes < 1) return changed;
+      if (!anchored.length) {
+        if (opts.intentional && !cleared && curTimes > 0) {
+          day[TABATA_HABIT_KEY] = stampHabitCheckinRevision(false);
+          changed = true;
+          if (opts.notifyHabit && typeof notifyAliyunHabitRealUpsert === "function") {
+            try {
+              notifyAliyunHabitRealUpsert("tabata-dedupe", dateStr, TABATA_HABIT_KEY, day[TABATA_HABIT_KEY]);
+            } catch (_tabataClearN) {}
+          }
+        }
+        return changed;
+      }
+      const stamps = [];
+      for (let si = 0; si < keepIndexes.length; si++) {
+        const slot = best[keepIndexes[si]];
+        if (slot && slot.stamp > 0) stamps.push(slot.stamp);
+      }
+      for (let ts = 0; ts < tailStamps.length; ts++) stamps.push(tailStamps[ts]);
+      const prevStamps =
+        curVal && Array.isArray(curVal.stamps) ? normalizeHabitCheckinStampsList(curVal.stamps) : [];
+      let stampsMatch = prevStamps.length === stamps.length;
+      if (stampsMatch) {
+        for (let pj = 0; pj < stamps.length; pj++) {
+          if (prevStamps[pj] !== stamps[pj]) {
+            stampsMatch = false;
+            break;
+          }
+        }
+      }
+      if (prevStamps.length > stamps.length) bumpRev = true;
+      const nextTimes = keepIndexes.length + tailStamps.length;
+      const timesMatch = curTimes === nextTimes;
+      if (timesMatch && stampsMatch && !bumpRev) return changed;
+      const next = { times: nextTimes };
+      if (stamps.length) {
+        next.stamps = stamps.slice();
+        next.stampAt = stamps[0];
+      }
+      next.revisedAt = bumpRev || !timesMatch ? Date.now() : curRev > 0 ? curRev : Date.now();
+      day[TABATA_HABIT_KEY] = next;
+      changed = true;
+      if (opts.notifyHabit && typeof notifyAliyunHabitRealUpsert === "function") {
+        try {
+          notifyAliyunHabitRealUpsert("tabata-dedupe", dateStr, TABATA_HABIT_KEY, next);
+        } catch (_tabataHabitN) {}
       }
       return changed;
     }
@@ -168221,11 +168577,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             }
             state.habitCheckins[dateStr][habitKey] = mergeHabitCheckinValueForSync(
               state.habitCheckins[dateStr][habitKey],
-              reb
+              reb,
+              habitKey
             );
           });
         });
       }
+      try {
+        reconcileAllTabataForgeIntoCheckins({ skipNotify: true });
+      } catch (_tabataRepairEnd) {}
       repairDoubledEnglishHabitLifetimeCheckins();
       if (cloudSyncLifetimeEnforceSides) {
         enforceCloudSyncLifetimeMaxFromSides(
@@ -169251,6 +169611,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       if (isTabataHabitKey(habitKey)) {
         const day = state.habitCheckins[todayKey];
         if (!day) return;
+        reconcileTabataCheckinWithForgeRows(todayKey, { skipNotify: true });
         const v = day[habitKey];
         const tt = getSimpleHabitStampTimes(v);
         if (tt <= 1) {
@@ -169348,6 +169709,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const dateKey = formatDateInputValue(new Date());
       if (!state.habitCheckins[dateKey]) {
         state.habitCheckins[dateKey] = {};
+      }
+      if (isTabataHabitKey(habitKey)) {
+        reconcileTabataCheckinWithForgeRows(dateKey, { skipNotify: true });
       }
       const current = state.habitCheckins[dateKey][habitKey];
       const prevTimes = getSimpleHabitStampTimes(current);
