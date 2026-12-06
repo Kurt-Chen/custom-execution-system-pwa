@@ -6303,6 +6303,57 @@
       border-color: transparent transparent #fff6e4;
     }
 
+    /* Celebrate 复用同一浮窗：可换行，箭头改到左侧指向胶囊 */
+    .done-move-action-tip.is-wrap {
+      white-space: normal;
+      max-width: min(300px, calc(100vw - 24px));
+      padding: 7px 11px;
+    }
+
+    .done-move-action-tip__en,
+    .done-move-action-tip__zh {
+      display: block;
+    }
+
+    .done-move-action-tip__zh {
+      margin-top: 2px;
+    }
+
+    .done-move-action-tip.is-side::before,
+    .done-move-action-tip.is-side::after {
+      left: auto;
+      right: auto;
+      bottom: auto;
+      top: var(--move-tip-arrow-y, 50%);
+      transform: translateY(-50%);
+    }
+
+    .done-move-action-tip.is-side::before {
+      left: -7px;
+      border-width: 6px 7px 6px 0;
+      border-color: transparent #f97316 transparent transparent;
+    }
+
+    .done-move-action-tip.is-side::after {
+      left: -5px;
+      border-width: 5px 6px 5px 0;
+      border-color: transparent #fff6e4 transparent transparent;
+    }
+
+    .done-move-action-tip.is-side.is-flip::before {
+      left: auto;
+      right: -7px;
+      border-width: 6px 0 6px 7px;
+      border-color: transparent transparent transparent #f97316;
+    }
+
+    .done-move-action-tip.is-side.is-flip::after {
+      left: auto;
+      right: -5px;
+      border-width: 5px 0 5px 6px;
+      border-color: transparent transparent transparent #fff6e4;
+    }
+
     @media (hover: hover) and (pointer: fine) {
       .done-move-action-tip.is-on {
         display: block;
@@ -121420,7 +121471,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261206a";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261206b";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -121496,8 +121547,17 @@
     let doneMoveActionMapCacheKey = "";
     let doneMoveActionMapCache = null;
     let doneMoveActionTipAnchor = null;
+    let doneMoveActionTipKind = "";
     let doneMoveActionTipFollowBound = false;
     let doneMoveActionTipFollowRaf = 0;
+    const CELEBRATE_TIP_LINES = [
+      { en: "Help yourself feel successful.", zh: "帮助自己感受到成功。" },
+      {
+        en: "People change best by feeling good, not by feeling bad.",
+        zh: "人们在感觉良好时最容易改变，而不是在感觉糟糕时。"
+      }
+    ];
+    let celebrateTipIndex = -1;
 
     function hashDoneMoveActionSeed(str) {
       let h = 2166136261;
@@ -121776,12 +121836,16 @@
 
     function hideDoneMoveActionTip() {
       doneMoveActionTipAnchor = null;
+      doneMoveActionTipKind = "";
       if (doneMoveActionTipFollowRaf) {
         cancelAnimationFrame(doneMoveActionTipFollowRaf);
         doneMoveActionTipFollowRaf = 0;
       }
       const tip = document.getElementById("doneMoveActionTip");
-      if (tip) tip.classList.remove("is-on", "is-below");
+      if (tip) {
+        tip.classList.remove("is-on", "is-below", "is-side", "is-flip", "is-wrap");
+        tip.style.maxWidth = "";
+      }
       if (doneMoveActionTipFollowBound) {
         doneMoveActionTipFollowBound = false;
         window.removeEventListener("scroll", onDoneMoveActionTipFollow, true);
@@ -121812,9 +121876,19 @@
         return;
       }
       const tip = ensureDoneMoveActionTipEl();
+      tip.classList.add("is-on");
+      if (doneMoveActionTipKind === "celebrate") {
+        tip.classList.add("is-wrap", "is-side");
+        tip.classList.remove("is-below");
+        layoutCelebrateActionTip(anchor, tip);
+        if (!tip.classList.contains("is-on")) return;
+        doneMoveActionTipAnchor = anchor;
+        return;
+      }
+      tip.classList.remove("is-side", "is-flip", "is-wrap");
+      tip.style.maxWidth = "";
       const text = getDoneMoveActionText(new Date().getHours());
       if (tip.textContent !== text) tip.textContent = text;
-      tip.classList.add("is-on");
       const zoom = getDoneMoveActionTipZoom();
       const tipRect = tip.getBoundingClientRect();
       const tipW = tipRect.width / zoom;
@@ -121864,8 +121938,63 @@
       });
     }
 
+    /** Celebrate 浮在胶囊右侧；右侧放不下时改到左侧，箭头仍指向胶囊。同一次悬停不改文案。 */
+    function layoutCelebrateActionTip(anchor, tip) {
+      const rect = anchor.getBoundingClientRect();
+      const zoom = getDoneMoveActionTipZoom();
+      const margin = 8;
+      const arrow = 7;
+      const gap = 4;
+      const viewW = window.innerWidth / zoom;
+      const viewH = window.innerHeight / zoom;
+      const anchorLeft = rect.left / zoom;
+      const anchorTop = rect.top / zoom;
+      const anchorW = rect.width / zoom;
+      const anchorH = rect.height / zoom;
+      const anchorRight = anchorLeft + anchorW;
+      const spaceRight = viewW - margin - (anchorRight + gap + arrow);
+      const spaceLeft = anchorLeft - margin - gap - arrow;
+      let flip = spaceRight < 160 && spaceLeft > spaceRight;
+      const space = Math.max(96, Math.min(300, flip ? spaceLeft : spaceRight));
+      tip.style.maxWidth = Math.round(space) + "px";
+      tip.classList.toggle("is-flip", flip);
+      const tipRect = tip.getBoundingClientRect();
+      const tipW = tipRect.width / zoom;
+      const tipH = tipRect.height / zoom;
+      if (!(tipW > 0) || !(tipH > 0)) {
+        tip.classList.remove("is-on");
+        return;
+      }
+      const anchorCy = anchorTop + anchorH / 2;
+      let top = anchorCy - tipH / 2;
+      const maxTop = Math.max(margin, viewH - tipH - margin);
+      if (top < margin) top = margin;
+      if (top > maxTop) top = maxTop;
+      let left = flip ? anchorLeft - gap - arrow - tipW : anchorRight + gap + arrow;
+      if (!flip && left + tipW > viewW - margin) left = Math.max(margin, viewW - margin - tipW);
+      if (flip && left < margin) left = margin;
+      tip.style.left = Math.round(left) + "px";
+      tip.style.top = Math.round(top) + "px";
+      const arrowY = Math.max(12, Math.min(Math.max(12, tipH - 12), anchorCy - top));
+      tip.style.setProperty("--move-tip-arrow-y", Math.round(arrowY) + "px");
+    }
+
+    function fillCelebrateActionTip(tip) {
+      const n = CELEBRATE_TIP_LINES.length;
+      const pair = CELEBRATE_TIP_LINES[((celebrateTipIndex % n) + n) % n];
+      tip.classList.add("is-wrap", "is-side");
+      const en = document.createElement("span");
+      en.className = "done-move-action-tip__en";
+      en.textContent = pair.en;
+      const zh = document.createElement("span");
+      zh.className = "done-move-action-tip__zh";
+      zh.textContent = pair.zh;
+      tip.replaceChildren(en, zh);
+    }
+
     function showDoneMoveActionTip(anchor) {
       if (!canUseDoneMoveActionTip() || !anchor) return;
+      if (doneMoveActionTipKind !== "celebrate") doneMoveActionTipKind = "move";
       positionDoneMoveActionTip(anchor);
       if (!doneMoveActionTipAnchor) return;
       if (!doneMoveActionTipFollowBound) {
@@ -121875,11 +122004,27 @@
       }
     }
 
-    /** 只绑训练胶囊。Refocus 不进入这里。 */
+    /** 只绑训练胶囊。Refocus 不进入这里。触屏不监听 click / pointer。 */
     function bindDoneMoveActionTip(el) {
       if (!el || el.dataset.boundMoveActionTip === "1") return;
       el.dataset.boundMoveActionTip = "1";
       el.addEventListener("mouseenter", function () {
+        showDoneMoveActionTip(el);
+      });
+      el.addEventListener("mouseleave", function () {
+        hideDoneMoveActionTip();
+      });
+    }
+
+    /** Celebrate：每次重新进入交替一条；同一次悬停不改。不监听点击和长按。 */
+    function bindCelebrateActionTip(el) {
+      if (!el || el.dataset.boundCelebrateTip === "1") return;
+      el.dataset.boundCelebrateTip = "1";
+      el.addEventListener("mouseenter", function () {
+        if (!canUseDoneMoveActionTip()) return;
+        celebrateTipIndex += 1;
+        doneMoveActionTipKind = "celebrate";
+        fillCelebrateActionTip(ensureDoneMoveActionTipEl());
         showDoneMoveActionTip(el);
       });
       el.addEventListener("mouseleave", function () {
@@ -242011,6 +242156,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         return;
       }
       chip.dataset.boundCelebrate = "1";
+      bindCelebrateActionTip(chip);
       chip.addEventListener("click", function (ev) {
         if (celebrateSuppressClick) {
           celebrateSuppressClick = false;
