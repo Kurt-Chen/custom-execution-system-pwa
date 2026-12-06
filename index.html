@@ -6303,11 +6303,31 @@
       border-color: transparent transparent #fff6e4;
     }
 
-    /* Celebrate 复用同一浮窗：可换行，箭头改到左侧指向胶囊 */
+    /* Celebrate：默认英文一行、中文一行，宽度随文字。空间不够时才换行。 */
     .done-move-action-tip.is-wrap {
+      width: max-content;
+      max-width: none;
+      padding: 4px 8px 5px;
+      line-height: 1.25;
       white-space: normal;
-      max-width: min(300px, calc(100vw - 24px));
-      padding: 7px 11px;
+    }
+
+    .done-move-action-tip.is-wrap .done-move-action-tip__en,
+    .done-move-action-tip.is-wrap .done-move-action-tip__zh {
+      white-space: nowrap;
+    }
+
+    .done-move-action-tip.is-wrap .done-move-action-tip__zh {
+      margin-top: 1px;
+    }
+
+    .done-move-action-tip.is-wrap.is-cramped {
+      width: auto;
+    }
+
+    .done-move-action-tip.is-wrap.is-cramped .done-move-action-tip__en,
+    .done-move-action-tip.is-wrap.is-cramped .done-move-action-tip__zh {
+      white-space: normal;
     }
 
     .done-move-action-tip__en,
@@ -6317,6 +6337,30 @@
 
     .done-move-action-tip__zh {
       margin-top: 2px;
+    }
+
+    /* Refocus：英文一整行不换行，中文独占第二行。紧凑，不改训练 / Celebrate 浮窗。 */
+    .done-move-action-tip.is-refocus {
+      width: max-content;
+      max-width: none;
+      padding: 4px 8px 5px;
+      line-height: 1.2;
+      text-align: center;
+    }
+
+    .done-move-action-tip.is-refocus .done-move-action-tip__en,
+    .done-move-action-tip.is-refocus .done-move-action-tip__zh {
+      white-space: nowrap;
+    }
+
+    .done-move-action-tip.is-refocus .done-move-action-tip__en {
+      font-weight: 800;
+    }
+
+    .done-move-action-tip.is-refocus .done-move-action-tip__zh {
+      margin-top: 1px;
+      font-size: 12px;
+      font-weight: 600;
     }
 
     .done-move-action-tip.is-side::before,
@@ -101733,7 +101777,6 @@
                       type="button"
                       id="doneRefocusHitBtn"
                       class="done-refocus-btn__hit"
-                      title="觉察分心后点击一次：今日 +1，并切换分心觉察 / Refocus 标签"
                     >
                       <span class="done-refocus-btn__text" id="doneRefocusLabel">分心觉察</span>
                     </button>
@@ -101743,7 +101786,6 @@
                       class="done-refocus-btn__count is-zero"
                       aria-expanded="false"
                       aria-controls="doneRefocusTrendsPanel"
-                      title="查看 Refocus 近七日趋势"
                     >0</button>
                   </div>
                   <div
@@ -120498,7 +120540,6 @@
                 type="button"
                 id="doneDesktopQuickRailRefocusHit"
                 class="rail-asset-capsule__hit"
-                title="觉察分心后点击一次：今日 +1，并切换分心觉察 / Refocus 标签"
               >
                 <span class="rail-asset-capsule__name" id="doneDesktopQuickRailRefocusName" aria-hidden="true">AWARE</span>
                 <span class="rail-asset-capsule__sr" id="doneDesktopQuickRailRefocusLabel">分心觉察</span>
@@ -120507,7 +120548,6 @@
                 type="button"
                 id="doneDesktopQuickRailRefocusCount"
                 class="rail-asset-capsule__count is-zero"
-                title="查看 Refocus 近七日趋势"
               >0</button>
             </div>
             <div class="done-desktop-quick-rail__divider" aria-hidden="true"></div>
@@ -121471,7 +121511,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261206b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261206c";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -121550,6 +121590,12 @@
     let doneMoveActionTipKind = "";
     let doneMoveActionTipFollowBound = false;
     let doneMoveActionTipFollowRaf = 0;
+    const REFOCUS_TIP_LINES = [
+      { en: "Attention Is Fate", zh: "注意力即命运" },
+      { en: "Attention Shapes Reality", zh: "注意力塑造现实" },
+      { en: "Reclaim Your Attention!", zh: "夺回注意力主权！" }
+    ];
+    let refocusTipIndex = -1;
     const CELEBRATE_TIP_LINES = [
       { en: "Help yourself feel successful.", zh: "帮助自己感受到成功。" },
       {
@@ -121843,7 +121889,7 @@
       }
       const tip = document.getElementById("doneMoveActionTip");
       if (tip) {
-        tip.classList.remove("is-on", "is-below", "is-side", "is-flip", "is-wrap");
+        tip.classList.remove("is-on", "is-below", "is-side", "is-flip", "is-wrap", "is-refocus", "is-cramped");
         tip.style.maxWidth = "";
       }
       if (doneMoveActionTipFollowBound) {
@@ -121879,16 +121925,20 @@
       tip.classList.add("is-on");
       if (doneMoveActionTipKind === "celebrate") {
         tip.classList.add("is-wrap", "is-side");
-        tip.classList.remove("is-below");
+        tip.classList.remove("is-below", "is-refocus");
         layoutCelebrateActionTip(anchor, tip);
         if (!tip.classList.contains("is-on")) return;
         doneMoveActionTipAnchor = anchor;
         return;
       }
-      tip.classList.remove("is-side", "is-flip", "is-wrap");
+      const isRefocusTip = doneMoveActionTipKind === "refocus";
+      tip.classList.toggle("is-refocus", isRefocusTip);
+      tip.classList.remove("is-side", "is-flip", "is-wrap", "is-cramped");
       tip.style.maxWidth = "";
-      const text = getDoneMoveActionText(new Date().getHours());
-      if (tip.textContent !== text) tip.textContent = text;
+      if (!isRefocusTip) {
+        const text = getDoneMoveActionText(new Date().getHours());
+        if (tip.textContent !== text) tip.textContent = text;
+      }
       const zoom = getDoneMoveActionTipZoom();
       const tipRect = tip.getBoundingClientRect();
       const tipW = tipRect.width / zoom;
@@ -121938,7 +121988,11 @@
       });
     }
 
-    /** Celebrate 浮在胶囊右侧；右侧放不下时改到左侧，箭头仍指向胶囊。同一次悬停不改文案。 */
+    /**
+     * Celebrate 浮在胶囊右侧。宽度随当前文案，英文一行、中文一行。
+     * 右侧放得下整行则不换行；放不下才按可用宽度换行，避免超出屏幕。
+     * 同一次悬停不改文案。
+     */
     function layoutCelebrateActionTip(anchor, tip) {
       const rect = anchor.getBoundingClientRect();
       const zoom = getDoneMoveActionTipZoom();
@@ -121952,19 +122006,35 @@
       const anchorW = rect.width / zoom;
       const anchorH = rect.height / zoom;
       const anchorRight = anchorLeft + anchorW;
-      const spaceRight = viewW - margin - (anchorRight + gap + arrow);
-      const spaceLeft = anchorLeft - margin - gap - arrow;
-      let flip = spaceRight < 160 && spaceLeft > spaceRight;
-      const space = Math.max(96, Math.min(300, flip ? spaceLeft : spaceRight));
-      tip.style.maxWidth = Math.round(space) + "px";
-      tip.classList.toggle("is-flip", flip);
-      const tipRect = tip.getBoundingClientRect();
-      const tipW = tipRect.width / zoom;
-      const tipH = tipRect.height / zoom;
+      const spaceRight = Math.max(0, viewW - margin - (anchorRight + gap + arrow));
+      const spaceLeft = Math.max(0, anchorLeft - margin - gap - arrow);
+      tip.classList.remove("is-cramped");
+      tip.style.maxWidth = "";
+      let tipRect = tip.getBoundingClientRect();
+      let tipW = tipRect.width / zoom;
+      let tipH = tipRect.height / zoom;
       if (!(tipW > 0) || !(tipH > 0)) {
         tip.classList.remove("is-on");
         return;
       }
+      /* 整行放得下就留在右侧。只有右侧过窄、左侧能放下整行时才翻到左边。 */
+      let flip = false;
+      if (tipW > spaceRight + 0.5 && spaceLeft > spaceRight && tipW <= spaceLeft + 0.5) {
+        flip = true;
+      }
+      const space = flip ? spaceLeft : spaceRight;
+      if (tipW > space + 0.5) {
+        tip.classList.add("is-cramped");
+        tip.style.maxWidth = Math.max(72, Math.floor(space)) + "px";
+        tipRect = tip.getBoundingClientRect();
+        tipW = tipRect.width / zoom;
+        tipH = tipRect.height / zoom;
+        if (!(tipW > 0) || !(tipH > 0)) {
+          tip.classList.remove("is-on");
+          return;
+        }
+      }
+      tip.classList.toggle("is-flip", flip);
       const anchorCy = anchorTop + anchorH / 2;
       let top = anchorCy - tipH / 2;
       const maxTop = Math.max(margin, viewH - tipH - margin);
@@ -121994,7 +122064,9 @@
 
     function showDoneMoveActionTip(anchor) {
       if (!canUseDoneMoveActionTip() || !anchor) return;
-      if (doneMoveActionTipKind !== "celebrate") doneMoveActionTipKind = "move";
+      if (doneMoveActionTipKind !== "celebrate" && doneMoveActionTipKind !== "refocus") {
+        doneMoveActionTipKind = "move";
+      }
       positionDoneMoveActionTip(anchor);
       if (!doneMoveActionTipAnchor) return;
       if (!doneMoveActionTipFollowBound) {
@@ -122009,6 +122081,36 @@
       if (!el || el.dataset.boundMoveActionTip === "1") return;
       el.dataset.boundMoveActionTip = "1";
       el.addEventListener("mouseenter", function () {
+        showDoneMoveActionTip(el);
+      });
+      el.addEventListener("mouseleave", function () {
+        hideDoneMoveActionTip();
+      });
+    }
+
+    /** Refocus：每次重新进入切下一组；同一次悬停不改。英文一行、中文一行。不监听点击和长按。 */
+    function fillRefocusActionTip(tip) {
+      const n = REFOCUS_TIP_LINES.length;
+      const pair = REFOCUS_TIP_LINES[((refocusTipIndex % n) + n) % n];
+      tip.classList.add("is-refocus");
+      tip.classList.remove("is-wrap", "is-side", "is-flip");
+      const en = document.createElement("span");
+      en.className = "done-move-action-tip__en";
+      en.textContent = pair.en;
+      const zh = document.createElement("span");
+      zh.className = "done-move-action-tip__zh";
+      zh.textContent = pair.zh;
+      tip.replaceChildren(en, zh);
+    }
+
+    function bindRefocusActionTip(el) {
+      if (!el || el.dataset.boundRefocusTip === "1") return;
+      el.dataset.boundRefocusTip = "1";
+      el.addEventListener("mouseenter", function () {
+        if (!canUseDoneMoveActionTip()) return;
+        refocusTipIndex += 1;
+        doneMoveActionTipKind = "refocus";
+        fillRefocusActionTip(ensureDoneMoveActionTipEl());
         showDoneMoveActionTip(el);
       });
       el.addEventListener("mouseleave", function () {
@@ -219294,9 +219396,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       heading.appendChild(chevron);
       head.appendChild(icon);
       head.appendChild(heading);
-      if (todayPlanOtherSmartExpanded) {
-        head.appendChild(buildTodayPlanAttentionFateBadge());
-      }
+      /* 「Attention is Fate」独立胶囊已取消，文案改由 Refocus 悬停浮窗承载。 */
       head.addEventListener("click", function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -241980,6 +242080,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         });
       }
       renderDoneRefocusChrome();
+      bindRefocusActionTip(document.getElementById("doneRefocusRoot"));
     }
     initDoneRefocus();
 
@@ -242908,6 +243009,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         }
       } catch (_mqListen) {}
 
+      bindRefocusActionTip(document.getElementById("doneDesktopQuickRailRefocusRoot"));
       const railHit = document.getElementById("doneDesktopQuickRailRefocusHit");
       if (railHit) {
         railHit.addEventListener("click", function (ev) {
