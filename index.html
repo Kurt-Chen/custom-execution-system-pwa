@@ -121709,7 +121709,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261207e";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261208a";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -121740,7 +121740,7 @@
      * 整点训练提醒常量须在首次 render() 之前初始化。
      * render / setInterval 会调用已提升的 renderDoneMoveHourlySlogan / fireDoneMoveHourlyReminder，
      * 若常量仍在 TDZ，会抛 ReferenceError 并被误记为「同步错误」。
-     * 5 点起按小时轮换 Mind → Body → Sex，角标按类型分别计数。
+     * 每天打乱 Mind / Body / Sex 后按小时循环，角标按类型分别计数。
      */
     const DONE_MOVE_HOURLY_KINDS = [
       { id: "mind", label: "Mind Training" },
@@ -121754,11 +121754,13 @@
       return id === "mind" || id === "body" || id === "sex";
     }
 
-    /** 5 点 = Mind，6 = Body，7 = Sex，之后循环；窗口外同样按整点映射，便于展示 */
+    /** 当天三个类别打乱后按小时循环；每连续 3 小时各出现一次。窗口外同样映射。 */
     function getDoneMoveHourlyKindIndex(hour) {
-      const n = Number(hour);
-      const h = Number.isFinite(n) ? Math.floor(n) : new Date().getHours();
-      return ((h - DONE_MOVE_ALERT_HOUR_MIN) % 3 + 3) % 3;
+      const id = getDoneMoveKindIdFor(hour, getDoneMoveActionDateKey());
+      for (let i = 0; i < DONE_MOVE_HOURLY_KINDS.length; i++) {
+        if (DONE_MOVE_HOURLY_KINDS[i].id === id) return i;
+      }
+      return 0;
     }
 
     function getDoneMoveHourlyKind(hour) {
@@ -121767,23 +121769,28 @@
 
 
     /**
-     * 训练胶囊悬停行动。不改整点轮换、打卡与同步。
-     * 同一天用日期种子排定顺序：悬停反复进出不重新随机；主界面与侧栏同一小时读同一条。
-     * Body / Mind 每天重排，相邻两次不重复；Mind 的静坐与心理控制术多一次展示机会。
-     * Sex 固定一条。不新增定时器或请求。
+     * 训练胶囊悬停行动。两级都由本地日期与整点算出，刷新与同一时区的设备结果一致。
+     * 一级：每天打乱 Mind / Body / Sex，当天固定，按小时循环；每连续 3 小时覆盖三类。
+     * 二级：各类别内部按出现次序依次轮换。每天每类恰好 8 次，进度跨天延续，不随一级顺序重置。
+     * 不新增定时器或请求。
      */
-    const DONE_MOVE_ACTION_BODY = ["10个俯卧撑", "10次深蹲", "5分钟站桩"];
     const DONE_MOVE_ACTION_MIND = [
-      "1分钟静坐／观呼吸",
-      "5分钟心理控制术",
-      "5分钟心灵控制术",
-      "3分钟未来预演",
-      "2分钟时空桥接"
+      "1分钟 · 观呼吸",
+      "5分钟 · 心理控制术",
+      "3分钟 · 未来预演",
+      "2分钟 · Be Your Future Self Now"
     ];
-    const DONE_MOVE_ACTION_MIND_PRIORITY = ["1分钟静坐／观呼吸", "5分钟心理控制术"];
-    const DONE_MOVE_ACTION_SEX = "30次凯格尔练习";
-    let doneMoveActionMapCacheKey = "";
-    let doneMoveActionMapCache = null;
+    const DONE_MOVE_ACTION_BODY = ["俯卧撑10次", "深蹲10次", "站桩5分钟"];
+    const DONE_MOVE_ACTION_SEX = ["快速凯格尔10次", "慢速凯格尔10次", "反向凯格尔2分钟"];
+    const DONE_MOVE_ACTION_BY_KIND = {
+      mind: DONE_MOVE_ACTION_MIND,
+      body: DONE_MOVE_ACTION_BODY,
+      sex: DONE_MOVE_ACTION_SEX
+    };
+    /** 二级进度的固定起点。只参与天数差，不写入本地，换日不归零。 */
+    const DONE_MOVE_ACTION_EPOCH_DAY = Math.floor(Date.UTC(2026, 0, 1) / 86400000);
+    let doneMoveKindOrderCacheKey = "";
+    let doneMoveKindOrderCache = null;
     let doneMoveActionTipAnchor = null;
     let doneMoveActionTipKind = "";
     let doneMoveActionTipFollowBound = false;
@@ -121834,185 +121841,7 @@
       return arr;
     }
 
-    function doneMoveActionHasAdjacentDupe(list) {
-      for (let i = 1; i < list.length; i++) {
-        if (list[i] === list[i - 1]) return true;
-      }
-      return false;
-    }
-
-    /** 相邻重复时与后文不同项对调；对调不成则保持原样，交由兜底序列 */
-    function repairDoneMoveActionAdjacent(list) {
-      const arr = list.slice();
-      for (let i = 1; i < arr.length; i++) {
-        if (arr[i] !== arr[i - 1]) continue;
-        let fixed = false;
-        for (let k = i + 1; k < arr.length; k++) {
-          if (arr[k] === arr[i - 1]) continue;
-          if (k - 1 !== i && arr[k - 1] === arr[i]) continue;
-          if (k + 1 < arr.length && arr[k + 1] === arr[i]) continue;
-          const tmp = arr[i];
-          arr[i] = arr[k];
-          arr[k] = tmp;
-          fixed = true;
-          break;
-        }
-        if (fixed) continue;
-        for (let k = 0; k < i - 1; k++) {
-          if (arr[k] === arr[i - 1]) continue;
-          if (k > 0 && arr[k - 1] === arr[i]) continue;
-          if (arr[k + 1] === arr[i]) continue;
-          const tmp = arr[i];
-          arr[i] = arr[k];
-          arr[k] = tmp;
-          break;
-        }
-      }
-      return arr;
-    }
-
-    function buildDoneMoveNoAdjacentSeq(items, rand) {
-      const pool = items.slice();
-      const seq = [];
-      while (pool.length) {
-        const prev = seq.length ? seq[seq.length - 1] : "";
-        const choices = [];
-        for (let i = 0; i < pool.length; i++) {
-          if (pool[i] !== prev) choices.push(i);
-        }
-        if (!choices.length) {
-          seq.push(pool.shift());
-          continue;
-        }
-        const pick = choices[Math.floor(rand() * choices.length)];
-        seq.push(pool.splice(pick, 1)[0]);
-      }
-      if (!doneMoveActionHasAdjacentDupe(seq)) return seq;
-      const repaired = repairDoneMoveActionAdjacent(seq);
-      return repaired;
-    }
-
-    function listDoneMoveKindHours(kindId) {
-      const hours = [];
-      for (let h = 0; h < 24; h++) {
-        if (getDoneMoveHourlyKind(h).id === kindId) hours.push(h);
-      }
-      return hours;
-    }
-
-    /** 提醒窗口装不下时的线性兜底：全覆盖，优先项补空位，且不相邻重复 */
-    function buildMindPrimaryFallback(count, seed) {
-      const priority = DONE_MOVE_ACTION_MIND_PRIORITY;
-      if (count <= 0) return [];
-      if (count < DONE_MOVE_ACTION_MIND.length) {
-        const order = DONE_MOVE_ACTION_MIND.slice();
-        const k = seed % order.length;
-        return order.slice(k).concat(order.slice(0, k)).slice(0, count);
-      }
-      const need = {};
-      DONE_MOVE_ACTION_MIND.forEach(function (item) {
-        need[item] = 1;
-      });
-      let left = count - DONE_MOVE_ACTION_MIND.length;
-      let cursor = seed & 1;
-      while (left > 0) {
-        const item = priority[cursor % priority.length];
-        need[item] += 1;
-        cursor += 1;
-        left -= 1;
-      }
-      const seq = [];
-      while (seq.length < count) {
-        let best = "";
-        let bestScore = -1;
-        DONE_MOVE_ACTION_MIND.forEach(function (item) {
-          const n = need[item] || 0;
-          if (n <= 0) return;
-          if (seq.length && item === seq[seq.length - 1]) return;
-          const score = n * 10 + (priority.indexOf(item) === -1 ? 0 : 1);
-          if (score > bestScore) {
-            bestScore = score;
-            best = item;
-          }
-        });
-        if (!best) {
-          best = priority[seq.length % priority.length];
-        }
-        if (need[best] > 0) need[best] -= 1;
-        seq.push(best);
-      }
-      return seq;
-    }
-
-    function buildDoneMoveBodyHourMap(rand) {
-      const order = shuffleDoneMoveActionList(DONE_MOVE_ACTION_BODY.slice(), rand);
-      const hours = listDoneMoveKindHours("body");
-      const map = {};
-      hours.forEach(function (h, i) {
-        map[h] = order[i % order.length];
-      });
-      return map;
-    }
-
-    function pickMindOffHourAction(neighbor, counts) {
-      const ranked = DONE_MOVE_ACTION_MIND_PRIORITY.slice().sort(function (a, b) {
-        const d = (counts[a] || 0) - (counts[b] || 0);
-        if (d) return d;
-        return DONE_MOVE_ACTION_MIND_PRIORITY.indexOf(a) - DONE_MOVE_ACTION_MIND_PRIORITY.indexOf(b);
-      });
-      for (let i = 0; i < ranked.length; i++) {
-        if (ranked[i] !== neighbor) return ranked[i];
-      }
-      for (let i = 0; i < DONE_MOVE_ACTION_MIND.length; i++) {
-        if (DONE_MOVE_ACTION_MIND[i] !== neighbor) return DONE_MOVE_ACTION_MIND[i];
-      }
-      return DONE_MOVE_ACTION_MIND_PRIORITY[0];
-    }
-
-    /**
-     * 5–22 点的 Mind 小时先保证五项都出现，多出的一格轮流给静坐或心理控制术。
-     * 窗口外的 Mind 小时补优先项，且不与相邻提醒重复。
-     */
-    function buildDoneMoveMindHourMap(rand, seed) {
-      const hours = listDoneMoveKindHours("mind");
-      const primary = [];
-      const off = [];
-      hours.forEach(function (h) {
-        if (h >= DONE_MOVE_ALERT_HOUR_MIN && h <= DONE_MOVE_ALERT_HOUR_MAX) primary.push(h);
-        else off.push(h);
-      });
-      const multiset = DONE_MOVE_ACTION_MIND.slice();
-      let cursor = seed & 1;
-      while (multiset.length < primary.length) {
-        multiset.push(DONE_MOVE_ACTION_MIND_PRIORITY[cursor % DONE_MOVE_ACTION_MIND_PRIORITY.length]);
-        cursor += 1;
-      }
-      let seq;
-      if (primary.length >= DONE_MOVE_ACTION_MIND.length) {
-        seq = buildDoneMoveNoAdjacentSeq(multiset, rand);
-      } else {
-        seq = shuffleDoneMoveActionList(DONE_MOVE_ACTION_MIND.slice(), rand).slice(0, primary.length);
-      }
-      if (seq.length !== primary.length || doneMoveActionHasAdjacentDupe(seq)) {
-        seq = buildMindPrimaryFallback(primary.length, seed);
-      }
-      const map = {};
-      const counts = {};
-      primary.forEach(function (h, i) {
-        map[h] = seq[i];
-        counts[seq[i]] = (counts[seq[i]] || 0) + 1;
-      });
-      off.forEach(function (h) {
-        const idx = hours.indexOf(h);
-        const prevH = idx > 0 ? hours[idx - 1] : -1;
-        const nextH = idx + 1 < hours.length ? hours[idx + 1] : -1;
-        const neighbor = (prevH >= 0 && map[prevH]) || (nextH >= 0 && map[nextH]) || "";
-        map[h] = pickMindOffHourAction(neighbor, counts);
-      });
-      return map;
-    }
-
-    /** 与 moveBreakDay 同一本地日界，跨日才重排 */
+    /** 与 moveBreakDay 同一本地日界，跨日才换一级顺序 */
     function getDoneMoveActionDateKey() {
       try {
         if (typeof formatDateInputValue === "function") return formatDateInputValue(new Date());
@@ -122023,28 +121852,55 @@
       return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
     }
 
-    function getDoneMoveActionMaps(dateKey) {
-      const key = String(dateKey || "");
-      if (doneMoveActionMapCache && doneMoveActionMapCacheKey === key) return doneMoveActionMapCache;
-      const seed = hashDoneMoveActionSeed(key || "day");
-      const rand = makeDoneMoveActionRand(seed);
-      doneMoveActionMapCache = {
-        body: buildDoneMoveBodyHourMap(rand),
-        mind: buildDoneMoveMindHourMap(rand, seed)
-      };
-      doneMoveActionMapCacheKey = key;
-      return doneMoveActionMapCache;
+    function doneMoveDateKeyToDayNumber(dateKey) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey || ""));
+      if (!m) {
+        const d = new Date();
+        return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+      }
+      return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86400000);
+    }
+
+    /** 当天类别顺序：日期种子打出的一个排列，全天固定。 */
+    function getDoneMoveDayKindOrder(dateKey) {
+      const key = String(dateKey || getDoneMoveActionDateKey());
+      if (doneMoveKindOrderCache && doneMoveKindOrderCacheKey === key) return doneMoveKindOrderCache;
+      const rand = makeDoneMoveActionRand(hashDoneMoveActionSeed("move-kind-order:" + key));
+      const order = shuffleDoneMoveActionList(["mind", "body", "sex"], rand);
+      doneMoveKindOrderCache = order;
+      doneMoveKindOrderCacheKey = key;
+      return order;
+    }
+
+    function normalizeDoneMoveHour(hour) {
+      const n = Number(hour);
+      const h = Number.isFinite(n) ? Math.floor(n) : new Date().getHours();
+      return ((h % 24) + 24) % 24;
+    }
+
+    function getDoneMoveKindIdFor(hour, dateKey) {
+      const h = normalizeDoneMoveHour(hour);
+      const order = getDoneMoveDayKindOrder(dateKey || getDoneMoveActionDateKey());
+      return order[h % 3];
+    }
+
+    /**
+     * 每个类别每天恰好出现 8 次，与当天排列无关。
+     * 序号 = 起点至今的整天数 × 8 + 当天第几次（从 0 起）。
+     */
+    function getDoneMoveActionOccurrence(hour, dateKey) {
+      const key = String(dateKey || getDoneMoveActionDateKey());
+      const h = normalizeDoneMoveHour(hour);
+      const daysBefore = doneMoveDateKeyToDayNumber(key) - DONE_MOVE_ACTION_EPOCH_DAY;
+      return daysBefore * 8 + Math.floor(h / 3);
     }
 
     function getDoneMoveActionTextFor(hour, dateKey) {
-      const n = Number(hour);
-      const h = Number.isFinite(n) ? Math.floor(n) : 0;
-      const kind = getDoneMoveHourlyKind(h);
-      if (!kind || kind.id === "sex") return DONE_MOVE_ACTION_SEX;
-      const maps = getDoneMoveActionMaps(dateKey || getDoneMoveActionDateKey());
-      const text = maps[kind.id] && maps[kind.id][h];
-      if (text) return text;
-      return kind.id === "body" ? DONE_MOVE_ACTION_BODY[0] : DONE_MOVE_ACTION_MIND[0];
+      const kindId = getDoneMoveKindIdFor(hour, dateKey);
+      const items = DONE_MOVE_ACTION_BY_KIND[kindId] || DONE_MOVE_ACTION_MIND;
+      const idx = getDoneMoveActionOccurrence(hour, dateKey);
+      const n = items.length;
+      return items[((idx % n) + n) % n];
     }
 
     function getDoneMoveActionText(hour) {
@@ -122098,7 +121954,7 @@
     }
 
     /**
-     * Mind 悬停只展示这一项 2 分钟练习。不进入整点轮换，不改其他五项文案与顺序。
+     * 仅当本小时的 Mind 项目是这一项时展示四步卡片。其它项目仍是胶囊上方一行。
      * 时长加粗。不追加结束语或其他说明。
      */
     const DONE_MOVE_MIND_FUTURE_SELF_TITLE = "2分钟 · Be Your Future Self Now";
@@ -122137,14 +121993,13 @@
 
     function fillDoneMoveActionTipBody(tip) {
       const hour = new Date().getHours();
-      const kind = getDoneMoveHourlyKind(hour);
-      if (kind && kind.id === "mind") {
+      const text = getDoneMoveActionText(hour);
+      if (text === DONE_MOVE_MIND_FUTURE_SELF_TITLE) {
         fillMindFutureSelfTip(tip);
         return;
       }
       tip.classList.remove("is-mind-practice");
       tip.removeAttribute("data-mind-practice");
-      const text = getDoneMoveActionText(hour);
       if (tip.textContent !== text) tip.textContent = text;
     }
 
