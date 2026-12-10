@@ -19220,6 +19220,7 @@
      * 四组共用本槽，墙钟每 10 分钟一档（:00 / :10 / :20 / :30 / :40 / :50）。
      * 0–9 执行意图；10–19 五秒法则；20–29 年龄 + 适应度函数；30–39 MONEY；
      * 40–49 回到执行意图；50–59 五秒法则。每 40 分钟一轮，每小时 1.5 轮。
+     * 早睡提醒不进上述队列：北京时间 21:00–23:59 仅 .is-early-sleep 静置该图，00:00 起恢复本槽轮播。
      * 只切 class，不读折叠状态、不 render、不落盘。
      */
     .today-plan-five-second {
@@ -19623,6 +19624,69 @@
     #todayPlanImplIntentHost.is-money > .today-plan-impl-intent-en,
     #todayPlanImplIntentHost.is-money > .today-plan-five-second-en,
     #todayPlanImplIntentHost.is-money > .today-plan-metrics-card {
+      display: none;
+    }
+
+    /*
+     * 早睡提醒：原图静置，不进 10 分钟轮播。
+     * 北京时间 21:00–23:59 宿主加 .is-early-sleep；00:00 去掉。其它模块不经过这里。
+     */
+    .today-plan-early-sleep {
+      display: none;
+      box-sizing: border-box;
+      width: 100%;
+      max-width: 100%;
+      height: auto;
+      margin: 0;
+      flex: 1 1 0%;
+      min-width: 0;
+      min-height: 0;
+      align-self: stretch;
+      object-fit: contain;
+      object-position: center;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    #todayPlanPanel:not(.is-collapsed)
+      #todayPlanPanelOtherSection.is-smart-collapsed
+      + #todayPlanImplIntentHost.is-early-sleep {
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      container-type: size;
+      container-name: early-sleep-slot;
+    }
+
+    /*
+     * 宽随本槽可用空间，高按原图 985:1024。contain 只缩小不裁切。
+     * 电脑槽更宽就更大，手机窄槽按宽缩，矮屏再被高度卡住。不设统一固定像素。
+     */
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-early-sleep {
+      display: block;
+      flex: 0 1 auto;
+      align-self: center;
+      box-sizing: border-box;
+      width: min(100cqw, calc(100cqh * 985 / 1024));
+      height: auto;
+      max-width: 100%;
+      max-height: 100%;
+      min-width: 0;
+      min-height: 0;
+      aspect-ratio: 985 / 1024;
+      object-fit: contain;
+      object-position: center;
+      margin: auto;
+    }
+
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-impl-intent-card,
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-impl-intent-en,
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-five-second,
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-five-second-en,
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-metrics-card,
+    #todayPlanImplIntentHost.is-early-sleep > .today-plan-money-card {
       display: none;
     }
 
@@ -101778,15 +101842,55 @@
                 <span class="today-plan-money-card__chain-line"><span class="today-plan-money-card__chain-eq">=</span> Options <span class="today-plan-money-card__chain-eq">=</span> Power <span class="today-plan-money-card__chain-eq">=</span> Pussy</span>
               </p>
             </article>
+            <img
+              class="today-plan-early-sleep"
+              src="assets/early-sleep-reminder.jpg"
+              alt="早睡提醒：熬夜1小时浪费4小时。22:00前熄灯睡觉。睡眠是专注力、判断力、创造力和情绪能量的基石。"
+              width="985"
+              height="1024"
+              decoding="async"
+              draggable="false"
+            />
           </div>
           <script>
-            /* 四组轮播：墙钟 10 分钟一档，40 分钟一轮；电脑 / 平板 / 手机同一分钟。不 render、不落盘。 */
+            /* 四组轮播：墙钟 10 分钟一档，40 分钟一轮；电脑 / 平板 / 手机同一分钟。不 render、不落盘。
+               早睡提醒不进队列：北京时间 21:00–23:59 本槽只静置该图，00:00 起恢复原轮播。 */
             (function () {
               var host = document.getElementById("todayPlanImplIntentHost");
               if (!host) return;
               var labels = ["执行意图", "五秒法则", "年龄与适应度函数", "MONEY"];
+              function shanghaiHour(date) {
+                var parts = new Intl.DateTimeFormat("en-US", {
+                  timeZone: "Asia/Shanghai",
+                  hour: "2-digit",
+                  hourCycle: "h23"
+                }).formatToParts(date);
+                var hour = 0;
+                for (var i = 0; i < parts.length; i++) {
+                  if (parts[i].type === "hour") hour = parseInt(parts[i].value, 10);
+                }
+                if (hour === 24) hour = 0;
+                return hour;
+              }
+              /** 北京时间 [21:00, 24:00)。到 00:00 为 false。时区接口失败则不打断原轮播。 */
+              function isEarlySleepForceWindow(date) {
+                try {
+                  var hour = shanghaiHour(date);
+                  return hour >= 21 && hour <= 23;
+                } catch (_err) {
+                  return false;
+                }
+              }
               function syncTodayPlanIntentSlot() {
-                var slot = Math.floor(new Date().getMinutes() / 10) % 4;
+                var now = new Date();
+                if (isEarlySleepForceWindow(now)) {
+                  host.classList.remove("is-five-second", "is-metrics", "is-money");
+                  host.classList.add("is-early-sleep");
+                  host.setAttribute("aria-label", "早睡提醒");
+                  return;
+                }
+                host.classList.remove("is-early-sleep");
+                var slot = Math.floor(now.getMinutes() / 10) % 4;
                 host.classList.toggle("is-five-second", slot === 1);
                 host.classList.toggle("is-metrics", slot === 2);
                 host.classList.toggle("is-money", slot === 3);
@@ -122433,7 +122537,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261209n";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261210a";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
