@@ -102826,14 +102826,14 @@
                     id="doneRefocusRoot"
                     class="done-refocus-btn"
                     role="group"
-                    aria-label="分心觉察与 Refocus 计数"
+                    aria-label="Refocus 计数"
                   >
                     <button
                       type="button"
                       id="doneRefocusHitBtn"
                       class="done-refocus-btn__hit"
                     >
-                      <span class="done-refocus-btn__text" id="doneRefocusLabel">分心觉察</span>
+                      <span class="done-refocus-btn__text" id="doneRefocusLabel">Refocus</span>
                     </button>
                     <button
                       type="button"
@@ -121614,14 +121614,14 @@
             <div
               id="doneDesktopQuickRailRefocusRoot"
               class="rail-asset-capsule"
-              data-rail-asset="aware"
+              data-rail-asset="focus"
               role="group"
-              aria-label="分心觉察与 Refocus 计数"
+              aria-label="Refocus 计数"
             >
               <img
                 id="doneDesktopQuickRailRefocusImg"
                 class="rail-asset-capsule__face"
-                src="./assets/capsules/AWARE_asset.svg"
+                src="./assets/capsules/FOCUS_asset.svg"
                 alt=""
                 width="200"
                 height="88"
@@ -121633,8 +121633,8 @@
                 id="doneDesktopQuickRailRefocusHit"
                 class="rail-asset-capsule__hit"
               >
-                <span class="rail-asset-capsule__name" id="doneDesktopQuickRailRefocusName" aria-hidden="true">AWARE</span>
-                <span class="rail-asset-capsule__sr" id="doneDesktopQuickRailRefocusLabel">分心觉察</span>
+                <span class="rail-asset-capsule__name" id="doneDesktopQuickRailRefocusName" aria-hidden="true">Refocus</span>
+                <span class="rail-asset-capsule__sr" id="doneDesktopQuickRailRefocusLabel">Refocus</span>
               </button>
               <button
                 type="button"
@@ -122603,7 +122603,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261210b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261210c";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -130281,6 +130281,8 @@
       celebrate: {
         clicks: {}
       },
+      /** 每日统计已处理到的本地日。空字符串表示功能尚未启动，不回填更早历史 */
+      dailyStatWatermark: "",
       dailyWin: [],
       dailyWinTomorrowRef: {},
       /** 我的成功标准：用户自填 [{ id, text, createdAt, updatedAt }]；示例只读不入库 */
@@ -133224,7 +133226,25 @@
         const t = (L && L.text) || (R && R.text);
         if (t) out = Object.assign({}, out, { text: t });
       }
-      return mergeDoneItemOutcomeFields(out, L, R, preferRemoteOnConflict);
+      out = mergeDoneItemOutcomeFields(out, L, R, preferRemoteOnConflict);
+      if (
+        typeof mergeDailyStatMetaMax === "function" &&
+        ((L && L.dailyStatMeta) || (R && R.dailyStatMeta) || (out && out.dailyStatMeta))
+      ) {
+        const statMeta = mergeDailyStatMetaMax(
+          (L && L.dailyStatMeta) || (out && out.dailyStatMeta),
+          (R && R.dailyStatMeta) || (out && out.dailyStatMeta)
+        );
+        if (statMeta) {
+          out = Object.assign({}, out || {});
+          out.dailyStatMeta = statMeta;
+          const statText = formatDailyStatTextFromMeta(statMeta);
+          if (statText) out.text = statText;
+          out.outcomeKind = "neutral";
+          out.outcomeScore = 0;
+        }
+      }
+      return out;
     }
 
     /** 合并 My Done 完成性质与分值：任一侧已选则保留；power/treason 优先于 neutral（防 pulse preferRemote 打回 0） */
@@ -139795,6 +139815,13 @@
           sourceId: item.memoMeta.sourceId != null ? String(item.memoMeta.sourceId) : ""
         };
       }
+      if (item.dailyStatMeta && typeof item.dailyStatMeta === "object") {
+        const statMeta =
+          typeof mergeDailyStatMetaMax === "function"
+            ? mergeDailyStatMetaMax(item.dailyStatMeta, null)
+            : null;
+        if (statMeta) out.dailyStatMeta = statMeta;
+      }
       return out;
     }
 
@@ -140512,6 +140539,7 @@
       /* 仅性质/分值变化 → 行级 patch；增删/正文结构变化 → 整表 render */
       let needsStructuralDoneRender = false;
       const outcomeOnlyPatchIdSet = {};
+      const dailyStatSyncItems = [];
       try {
         aliyunDoneRealAppendLog("拉取 Done docId=" + docId);
         const tDl0 = Date.now();
@@ -140636,6 +140664,14 @@
             if (aliyunDoneRealMergeOutcomeIntoLocal(local, remote, false)) {
               mergedCount += 1;
               outcomeOnlyPatchIdSet[rid] = true;
+            }
+            if (
+              typeof applyDailyStatMaxFromRemote === "function" &&
+              applyDailyStatMaxFromRemote(local, remote)
+            ) {
+              mergedCount += 1;
+              needsStructuralDoneRender = true;
+              dailyStatSyncItems.push(local);
             }
             continue;
           }
@@ -140769,6 +140805,16 @@
             ) {
               next.habitMeta = local.habitMeta;
             }
+            if (typeof mergeDailyStatMetaMax === "function") {
+              const statMerged = mergeDailyStatMetaMax(local.dailyStatMeta, remote && remote.dailyStatMeta);
+              if (statMerged) {
+                next.dailyStatMeta = statMerged;
+                const statText = formatDailyStatTextFromMeta(statMerged);
+                if (statText) next.text = statText;
+                next.outcomeKind = "neutral";
+                next.outcomeScore = 0;
+              }
+            }
             const contentDiffers = aliyunDoneRealItemContentDiffers(local, next);
             const outcomeOnlyDiffers =
               contentDiffers && aliyunDoneRealItemOutcomeFieldsOnlyDiffers(local, next);
@@ -140884,6 +140930,23 @@
             celebrateMerged = true;
           }
         }
+        if (
+          (refocusMerged || celebrateMerged || moveBreakMerged) &&
+          typeof reconcileDailyStatDoneMessages === "function"
+        ) {
+          try {
+            const dailyStatSynced = reconcileDailyStatDoneMessages(new Date(), { mode: "recent" });
+            if (dailyStatSynced && dailyStatSynced.changed) {
+              mergedCount += 1;
+              needsStructuralDoneRender = true;
+              if (dailyStatSynced.items) {
+                for (let dsI = 0; dsI < dailyStatSynced.items.length; dsI++) {
+                  dailyStatSyncItems.push(dailyStatSynced.items[dsI]);
+                }
+              }
+            }
+          } catch (_dsPull) {}
+        }
         mergeMs = Date.now() - tMerge0;
         try {
           if (typeof flowDiagNoteMerge === "function" && mergeMs > 0) flowDiagNoteMerge(mergeMs);
@@ -140928,6 +140991,11 @@
           } finally {
             cloudSyncSuppressPush = prevSuppress;
           }
+        }
+        if (dailyStatSyncItems.length && typeof flushDailyStatUpserts === "function") {
+          try {
+            flushDailyStatUpserts(dailyStatSyncItems);
+          } catch (_dsFlush) {}
         }
         if (canOutcomePatchOnly) {
           const tRen0 = Date.now();
@@ -157556,8 +157624,10 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return n;
     }
 
+    /** 按钮名称固定为 Refocus。次数只显示在角标 */
     function getRefocusLabelForCount(count) {
-      return count % 2 === 0 ? "分心觉察" : "Refocus";
+      void count;
+      return "Refocus";
     }
 
     /** 近 N 日本地自然日每日次数（含无点击日=0）；仅用于展示 */
@@ -175246,6 +175316,523 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         scheduleLife4000TuesdayRefresh();
       }, ms);
     }
+
+    /* DAILY_STAT_DONE_START
+     * 每日 21:25 行为统计、21:30 训练统计：各一条 Neutral Done。
+     * 稳定 id 防重复；次数来自 Refocus/Celebrate 点击与训练确认，不是提醒弹出次数。
+     * 不计入完成数量与 V/D。错过时刻则下次启动补写，并就地更新当天同一条。
+     */
+    let dailyStatRefreshTimer = null;
+    let dailyStatPersistTimer = null;
+    const dailyStatPersistItems = [];
+    let dailyStatReconcileDepth = 0;
+    let dailyStatVisibilityBound = false;
+
+    function dailyStatNonNegInt(n) {
+      const v = Math.floor(Number(n));
+      if (!Number.isFinite(v) || v < 0) return 0;
+      return v;
+    }
+
+    function isDailyStatDoneItem(task) {
+      const meta = task && task.dailyStatMeta;
+      return !!(meta && (meta.kind === "behavior" || meta.kind === "training"));
+    }
+
+    function dailyStatDoneId(kind, dateKey) {
+      return "dailyStat:" + kind + ":" + dateKey;
+    }
+
+    function parseDailyStatDateKey(dateKey) {
+      const parts = String(dateKey || "").split("-").map(Number);
+      if (parts.length !== 3 || parts.some(function (n) { return !Number.isInteger(n); })) return null;
+      return new Date(parts[0], parts[1] - 1, parts[2]);
+    }
+
+    function dailyStatSlotMs(dateKey, hour, minute) {
+      const date = parseDailyStatDateKey(dateKey);
+      if (!date) return 0;
+      date.setHours(hour, minute, 0, 0);
+      return date.getTime();
+    }
+
+    function isDailyStatSlotDue(dateKey, hour, minute, now) {
+      const slot = dailyStatSlotMs(dateKey, hour, minute);
+      return slot > 0 && now.getTime() >= slot;
+    }
+
+    function mergeDailyStatMetaMax(a, b) {
+      const A = a && typeof a === "object" ? a : null;
+      const B = b && typeof b === "object" ? b : null;
+      const kind =
+        (A && (A.kind === "behavior" || A.kind === "training") && A.kind) ||
+        (B && (B.kind === "behavior" || B.kind === "training") && B.kind) ||
+        "";
+      const dateKey = String((A && A.dateKey) || (B && B.dateKey) || "");
+      if (!kind || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return null;
+      if (kind === "behavior") {
+        return {
+          kind: "behavior",
+          dateKey: dateKey,
+          refocus: Math.max(dailyStatNonNegInt(A && A.refocus), dailyStatNonNegInt(B && B.refocus)),
+          celebrate: Math.max(dailyStatNonNegInt(A && A.celebrate), dailyStatNonNegInt(B && B.celebrate))
+        };
+      }
+      return {
+        kind: "training",
+        dateKey: dateKey,
+        mind: Math.max(dailyStatNonNegInt(A && A.mind), dailyStatNonNegInt(B && B.mind)),
+        body: Math.max(dailyStatNonNegInt(A && A.body), dailyStatNonNegInt(B && B.body)),
+        sex: Math.max(dailyStatNonNegInt(A && A.sex), dailyStatNonNegInt(B && B.sex))
+      };
+    }
+
+    function formatDailyStatTextFromMeta(meta) {
+      if (!meta) return "";
+      if (meta.kind === "behavior") {
+        return "Refocus: " + meta.refocus + " 次 | Celebrate: " + meta.celebrate + " 次";
+      }
+      if (meta.kind === "training") {
+        return (
+          "Mind Training: " +
+          meta.mind +
+          " 次 | Body Training: " +
+          meta.body +
+          " 次 | Sex Training: " +
+          meta.sex +
+          " 次"
+        );
+      }
+      return "";
+    }
+
+    function applyDailyStatMaxFromRemote(localItem, remoteItem) {
+      if (!localItem || !remoteItem) return false;
+      const merged = mergeDailyStatMetaMax(localItem.dailyStatMeta, remoteItem.dailyStatMeta);
+      if (!merged) return false;
+      const text = formatDailyStatTextFromMeta(merged);
+      const localText = formatDailyStatTextFromMeta(mergeDailyStatMetaMax(localItem.dailyStatMeta, null));
+      const remoteText = remoteItem.dailyStatMeta
+        ? formatDailyStatTextFromMeta(mergeDailyStatMetaMax(remoteItem.dailyStatMeta, null))
+        : "";
+      const sameMeta =
+        localText === text &&
+        String(localItem.text || "") === text &&
+        localItem.outcomeKind === "neutral" &&
+        Number(localItem.outcomeScore) === 0;
+      if (sameMeta && remoteText === text) return false;
+      localItem.dailyStatMeta = merged;
+      localItem.text = text;
+      localItem.outcomeKind = "neutral";
+      localItem.outcomeScore = 0;
+      localItem.updatedAt = Date.now();
+      return true;
+    }
+
+    function dailyStatCountsFor(kind, dateKey, existing) {
+      if (kind === "behavior") {
+        const liveRefocus =
+          typeof countRefocusClicksForDate === "function" ? countRefocusClicksForDate(dateKey) : 0;
+        const liveCelebrate =
+          typeof countCelebrateClicksForDate === "function" ? countCelebrateClicksForDate(dateKey) : 0;
+        const meta = existing && existing.dailyStatMeta;
+        return {
+          kind: "behavior",
+          dateKey: dateKey,
+          refocus: Math.max(dailyStatNonNegInt(liveRefocus), dailyStatNonNegInt(meta && meta.refocus)),
+          celebrate: Math.max(dailyStatNonNegInt(liveCelebrate), dailyStatNonNegInt(meta && meta.celebrate))
+        };
+      }
+      const meta = existing && existing.dailyStatMeta;
+      let mind = dailyStatNonNegInt(meta && meta.mind);
+      let body = dailyStatNonNegInt(meta && meta.body);
+      let sex = dailyStatNonNegInt(meta && meta.sex);
+      const day = state && state.moveBreakDay;
+      if (day && day.dateKey === dateKey && typeof countMoveBreakKind === "function") {
+        const norm =
+          typeof normalizeMoveBreakDayValue === "function" ? normalizeMoveBreakDayValue(day) : day;
+        mind = Math.max(mind, countMoveBreakKind(norm, "mind"));
+        body = Math.max(body, countMoveBreakKind(norm, "body"));
+        sex = Math.max(sex, countMoveBreakKind(norm, "sex"));
+      }
+      return { kind: "training", dateKey: dateKey, mind: mind, body: body, sex: sex };
+    }
+
+    function indexDailyStatDoneItems() {
+      const map = new Map();
+      const dropIds = Object.create(null);
+      let changed = false;
+      const arr = Array.isArray(state.done) ? state.done : [];
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        if (!isDailyStatDoneItem(item)) continue;
+        const key = item.dailyStatMeta.kind + ":" + String(item.dailyStatMeta.dateKey || "");
+        const prev = map.get(key);
+        if (!prev) {
+          map.set(key, item);
+          continue;
+        }
+        const prevStable = String(prev.id).indexOf("dailyStat:") === 0;
+        const curStable = String(item.id).indexOf("dailyStat:") === 0;
+        let keep = prev;
+        let lose = item;
+        if (curStable && !prevStable) {
+          keep = item;
+          lose = prev;
+          map.set(key, keep);
+        }
+        const merged = mergeDailyStatMetaMax(keep.dailyStatMeta, lose.dailyStatMeta);
+        if (merged) {
+          const text = formatDailyStatTextFromMeta(merged);
+          if (keep.text !== text || JSON.stringify(keep.dailyStatMeta) !== JSON.stringify(merged)) {
+            keep.dailyStatMeta = merged;
+            keep.text = text;
+            keep.updatedAt = Date.now();
+            changed = true;
+          }
+        }
+        if (keep.outcomeKind !== "neutral" || Number(keep.outcomeScore) !== 0) {
+          keep.outcomeKind = "neutral";
+          keep.outcomeScore = 0;
+          changed = true;
+        }
+        dropIds[String(lose.id)] = true;
+        try {
+          recordSyncTombstone(lose.id);
+        } catch (_dupTomb) {}
+        try {
+          if (typeof notifyAliyunDoneRealTombstone === "function") {
+            notifyAliyunDoneRealTombstone("daily-stat-dup", lose.id, lose);
+          }
+        } catch (_dupNotify) {}
+        changed = true;
+      }
+      if (changed && Array.isArray(state.done)) {
+        state.done = state.done.filter(function (item) {
+          return !(item && dropIds[String(item.id)]);
+        });
+      }
+      map.forEach(function (item) {
+        const stableId = dailyStatDoneId(item.dailyStatMeta.kind, item.dailyStatMeta.dateKey);
+        if (String(item.id) === stableId) return;
+        try {
+          recordSyncTombstone(item.id);
+        } catch (_idTomb) {}
+        try {
+          if (typeof notifyAliyunDoneRealTombstone === "function") {
+            notifyAliyunDoneRealTombstone("daily-stat-id", item.id, item);
+          }
+        } catch (_idNotify) {}
+        item.id = stableId;
+        item.updatedAt = Date.now();
+        changed = true;
+      });
+      return { map: map, changed: changed };
+    }
+
+    function upsertDailyStatDoneItem(kind, dateKey, meta, indexMap) {
+      if (!Array.isArray(state.done)) state.done = [];
+      const text = formatDailyStatTextFromMeta(meta);
+      const hour = kind === "behavior" ? 21 : 21;
+      const minute = kind === "behavior" ? 25 : 30;
+      const completedAt = dailyStatSlotMs(dateKey, hour, minute) || Date.now();
+      const id = dailyStatDoneId(kind, dateKey);
+      const key = kind + ":" + dateKey;
+      let item = indexMap.get(key) || null;
+      if (!item) {
+        item = {
+          id: id,
+          text: text,
+          createdAt: completedAt,
+          completedAt: completedAt,
+          updatedAt: Date.now(),
+          outcomeKind: "neutral",
+          outcomeScore: 0,
+          dailyStatMeta: meta
+        };
+        state.done.unshift(item);
+        indexMap.set(key, item);
+        return item;
+      }
+      let changed = false;
+      if (String(item.id) !== id) {
+        try {
+          recordSyncTombstone(item.id);
+        } catch (_reId) {}
+        item.id = id;
+        changed = true;
+      }
+      if (item.text !== text) {
+        item.text = text;
+        changed = true;
+      }
+      if (Number(item.completedAt) !== completedAt) {
+        item.completedAt = completedAt;
+        changed = true;
+      }
+      if (!item.createdAt) {
+        item.createdAt = completedAt;
+        changed = true;
+      }
+      if (item.outcomeKind !== "neutral") {
+        item.outcomeKind = "neutral";
+        changed = true;
+      }
+      if (Number(item.outcomeScore) !== 0) {
+        item.outcomeScore = 0;
+        changed = true;
+      }
+      if (JSON.stringify(item.dailyStatMeta || null) !== JSON.stringify(meta)) {
+        item.dailyStatMeta = meta;
+        changed = true;
+      }
+      if (!changed) return null;
+      item.updatedAt = Date.now();
+      return item;
+    }
+
+    function flushDailyStatUpserts(items) {
+      if (!items || !items.length || typeof notifyAliyunDoneRealUpsert !== "function") return;
+      const seen = Object.create(null);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (!item || item.id == null) continue;
+        const id = String(item.id);
+        if (seen[id]) continue;
+        seen[id] = true;
+        try {
+          notifyAliyunDoneRealUpsert("daily-stat", item);
+        } catch (_dsUp) {}
+      }
+    }
+
+    /** 已在时间轴上的统计行只改这一行文字，避免每次点击整表重绘 */
+    function paintDailyStatDoneRows(items) {
+      if (!items || !items.length || typeof document === "undefined" || !document.querySelector) return false;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (!item || item.id == null) return false;
+        const sid = String(item.id);
+        let li = null;
+        try {
+          const esc = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(sid) : sid.replace(/"/g, "");
+          li = document.querySelector('li.timeline-item.done[data-done-id="' + esc + '"]');
+        } catch (_paintQ) {
+          li = null;
+        }
+        if (!li) return false;
+        const textEl = li.querySelector(".task-text");
+        if (!textEl) return false;
+        if (textEl.textContent !== item.text) textEl.textContent = item.text;
+      }
+      return true;
+    }
+
+    function scheduleDailyStatPersist(items) {
+      if (items && items.length) {
+        for (let i = 0; i < items.length; i++) dailyStatPersistItems.push(items[i]);
+      }
+      if (dailyStatPersistTimer) return;
+      dailyStatPersistTimer = setTimeout(function () {
+        dailyStatPersistTimer = null;
+        const batch = dailyStatPersistItems.splice(0, dailyStatPersistItems.length);
+        try {
+          saveState({ lists: ["done"] });
+        } catch (_dsSave) {}
+        flushDailyStatUpserts(batch);
+        if (batch.length && !paintDailyStatDoneRows(batch) && typeof render === "function") {
+          try {
+            render();
+          } catch (_dsRender) {}
+        }
+      }, 30);
+    }
+
+    /**
+     * 写入或更新某日统计行。未到点且尚无记录则不创建。
+     * 返回本次改动的条目；无改动返回空数组。watermarkChanged 由调用方合并。
+     */
+    function reconcileDailyStatDoneMessages(now, opts) {
+      const empty = { changed: false, items: [] };
+      if (dailyStatReconcileDepth > 0) return empty;
+      dailyStatReconcileDepth += 1;
+      try {
+        now = now || new Date();
+        opts = opts && typeof opts === "object" ? opts : {};
+        const mode = opts.mode || "full";
+        const kinds =
+          opts.kinds && opts.kinds.length ? opts.kinds : ["behavior", "training"];
+        const todayKey = formatDateInputValue(now);
+        const today = parseDailyStatDateKey(todayKey);
+        if (!today) return empty;
+        const mbKey =
+          state && state.moveBreakDay && typeof state.moveBreakDay.dateKey === "string"
+            ? state.moveBreakDay.dateKey
+            : "";
+        const indexed = indexDailyStatDoneItems();
+        let changed = indexed.changed;
+        const items = [];
+        if (indexed.changed) {
+          indexed.map.forEach(function (item) {
+            items.push(item);
+          });
+        }
+        const seen = Object.create(null);
+        const dates = [];
+        const updateOnly = Object.create(null);
+        function addDate(dateKey, onlyUpdate) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || ""))) return;
+          if (!seen[dateKey]) {
+            seen[dateKey] = true;
+            dates.push(dateKey);
+            if (onlyUpdate) updateOnly[dateKey] = true;
+          } else if (!onlyUpdate) {
+            delete updateOnly[dateKey];
+          }
+        }
+        if (mode === "dates" && Array.isArray(opts.dates)) {
+          opts.dates.forEach(function (dateKey) {
+            addDate(dateKey, false);
+          });
+        } else {
+          let startKey = typeof state.dailyStatWatermark === "string" ? state.dailyStatWatermark : "";
+          const first = !/^\d{4}-\d{2}-\d{2}$/.test(startKey);
+          if (first) {
+            startKey = todayKey;
+            if (/^\d{4}-\d{2}-\d{2}$/.test(mbKey) && mbKey < todayKey) {
+              const mbDate = parseDailyStatDateKey(mbKey);
+              const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+              if (mbDate && mbDate.getTime() === yesterday.getTime()) startKey = mbKey;
+            }
+            state.dailyStatWatermark = startKey;
+            changed = true;
+          }
+          let start = parseDailyStatDateKey(startKey) || today;
+          const cap = mode === "recent" ? 2 : 45;
+          const minStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - cap);
+          if (start < minStart) start = minStart;
+          const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+          const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+          while (cursor.getTime() <= end.getTime()) {
+            addDate(formatDateInputValue(cursor), false);
+            cursor.setDate(cursor.getDate() + 1);
+          }
+          if (/^\d{4}-\d{2}-\d{2}$/.test(mbKey)) addDate(mbKey, false);
+          if (mode === "recent") {
+            const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+            addDate(formatDateInputValue(yesterday), true);
+          }
+          if (state.dailyStatWatermark !== todayKey) {
+            state.dailyStatWatermark = todayKey;
+            changed = true;
+          }
+        }
+        for (let d = 0; d < dates.length; d++) {
+          const dateKey = dates[d];
+          for (let k = 0; k < kinds.length; k++) {
+            const kind = kinds[k];
+            const minute = kind === "behavior" ? 25 : 30;
+            const existing = indexed.map.get(kind + ":" + dateKey) || null;
+            const due = isDailyStatSlotDue(dateKey, 21, minute, now);
+            if (!existing && (!due || updateOnly[dateKey])) continue;
+            const meta = dailyStatCountsFor(kind, dateKey, existing);
+            const touched = upsertDailyStatDoneItem(kind, dateKey, meta, indexed.map);
+            if (touched) {
+              changed = true;
+              items.push(touched);
+            }
+          }
+        }
+        return { changed: changed, items: items };
+      } finally {
+        dailyStatReconcileDepth -= 1;
+      }
+    }
+
+    function nextDailyStatBoundaryMs(now) {
+      const slots = [
+        [21, 25],
+        [21, 30]
+      ];
+      let best = 0;
+      for (let dayOff = 0; dayOff <= 1; dayOff++) {
+        for (let i = 0; i < slots.length; i++) {
+          const when = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate() + dayOff,
+            slots[i][0],
+            slots[i][1],
+            0,
+            0
+          );
+          const ts = when.getTime();
+          if (ts > now.getTime() && (!best || ts < best)) best = ts;
+        }
+      }
+      return best || now.getTime() + 60000;
+    }
+
+    function scheduleDailyStatRefresh() {
+      if (dailyStatRefreshTimer) clearTimeout(dailyStatRefreshTimer);
+      const next = nextDailyStatBoundaryMs(new Date());
+      const ms = Math.max(1000, Math.min(next - Date.now(), 2147483647));
+      dailyStatRefreshTimer = setTimeout(function () {
+        dailyStatRefreshTimer = null;
+        let result = { changed: false, items: [] };
+        try {
+          result = reconcileDailyStatDoneMessages(new Date(), { mode: "full" });
+        } catch (_dsTimer) {}
+        if (result.changed) {
+          try {
+            saveState({ lists: ["done"] });
+          } catch (_dsSave) {}
+          flushDailyStatUpserts(result.items);
+          try {
+            render();
+          } catch (_dsRender) {}
+        }
+        scheduleDailyStatRefresh();
+      }, ms);
+    }
+
+    function bootDailyStatDoneMessages() {
+      let result = { changed: false, items: [] };
+      try {
+        result = reconcileDailyStatDoneMessages(new Date(), { mode: "full" });
+      } catch (_dsBoot) {
+        result = { changed: false, items: [] };
+      }
+      if (result.changed) {
+        try {
+          saveState({ lists: ["done"] });
+        } catch (_dsBootSave) {}
+        flushDailyStatUpserts(result.items);
+      }
+      scheduleDailyStatRefresh();
+      if (!dailyStatVisibilityBound && typeof document !== "undefined") {
+        dailyStatVisibilityBound = true;
+        document.addEventListener("visibilitychange", function () {
+          if (document.visibilityState !== "visible") return;
+          const todayKey = formatDateInputValue(new Date());
+          const watermark = typeof state.dailyStatWatermark === "string" ? state.dailyStatWatermark : "";
+          const mode = watermark && watermark < todayKey ? "full" : "recent";
+          let again = { changed: false, items: [] };
+          try {
+            again = reconcileDailyStatDoneMessages(new Date(), { mode: mode });
+          } catch (_dsVis) {}
+          if (!again.changed) return;
+          try {
+            saveState({ lists: ["done"] });
+          } catch (_dsVisSave) {}
+          flushDailyStatUpserts(again.items);
+          try {
+            render();
+          } catch (_dsVisRender) {}
+        });
+      }
+    }
+    /* DAILY_STAT_DONE_END */
 
     function getLife4000PaintSignature() {
       ensureLife4000WeeksState();
@@ -197115,7 +197702,9 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     }
 
     function isDoneCountedAsDayProduction(task) {
-      return !(task && task.kind === "timeReflection");
+      if (!task || task.kind === "timeReflection") return false;
+      if (typeof isDailyStatDoneItem === "function" && isDailyStatDoneItem(task)) return false;
+      return true;
     }
 
     /** 按本地日历日奇偶轮流：奇数日默认隐藏提醒，偶数日默认显示 */
@@ -197874,6 +198463,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     function maybeQueueDoneCelebrateAfterLocalUnshift(item, opts) {
       if (!item || item.id == null) return;
       if (item.kind === "timeReflection") return;
+      if (typeof isDailyStatDoneItem === "function" && isDailyStatDoneItem(item)) return;
       if (opts && opts.skipNotify) return;
       if (opts && opts.skipCelebrate) return;
       const userFxOpts = { userInitiated: true };
@@ -197905,6 +198495,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     function shouldPlayVictoryCelebrationForItem(item) {
       if (!item || typeof item !== "object") return false;
       if (item.kind === "timeReflection") return false;
+      if (typeof isDailyStatDoneItem === "function" && isDailyStatDoneItem(item)) return false;
       if (typeof doneTaskUsesPowerBadgeOnly === "function" && doneTaskUsesPowerBadgeOnly(item)) {
         return true;
       }
@@ -198127,6 +198718,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     function shouldPlayTreasonCelebrationForItem(item) {
       if (!item || typeof item !== "object") return false;
       if (item.kind === "timeReflection") return false;
+      if (typeof isDailyStatDoneItem === "function" && isDailyStatDoneItem(item)) return false;
       if (typeof doneTaskUsesPowerBadgeOnly === "function" && doneTaskUsesPowerBadgeOnly(item)) {
         return false;
       }
@@ -200161,6 +200753,11 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         ) {
           item.outcomeKind = "neutral";
           if (item.outcomeScore == null) item.outcomeScore = 0;
+        }
+        /* 每日统计行固定 Neutral，不参与胜负评价 */
+        if (typeof isDailyStatDoneItem === "function" && isDailyStatDoneItem(item)) {
+          item.outcomeKind = "neutral";
+          item.outcomeScore = 0;
         }
         const k = item.outcomeKind;
         if (k && k !== "power" && k !== "neutral" && k !== "treason") {
@@ -202314,6 +202911,14 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     }
 
     function normalizeDoneTaskDedupeKey(task) {
+      if (typeof isDailyStatDoneItem === "function" && isDailyStatDoneItem(task)) {
+        return (
+          "dailyStat:" +
+          String(task.dailyStatMeta.kind) +
+          ":" +
+          String(task.dailyStatMeta.dateKey || "")
+        );
+      }
       /**
        * Forge 打卡允许同动作、同完成量、跨日甚至同日多次；去重键必须带 id。
        * 否则 pruneRedundantDoneEntriesInState 会把「壶铃 · 10」跨日并成一条，
@@ -202444,6 +203049,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     }
 
     function doneDedupePreferenceScore(task) {
+      if (task && task.id != null && String(task.id).indexOf("dailyStat:") === 0) return 6;
       /* 每天三赢：稳定 id 优先于旧 random id，避免 prune 留下不可跨端对齐的行 */
       if (
         task &&
@@ -235920,6 +236526,11 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       } catch (_ambBootRec) {
         console.warn("[amb] boot reconcile Done mirrors 失败:", _ambBootRec);
       }
+      try {
+        if (typeof bootDailyStatDoneMessages === "function") bootDailyStatDoneMessages();
+      } catch (dailyStatBootErr) {
+        console.warn("[daily-stat] 启动补生成失败:", dailyStatBootErr);
+      }
       maybeRunScheduledDataRetentionOnStartup();
       bootstrapAppInfrastructure();
       migrateWeightBodyFatHabits();
@@ -243405,14 +244016,15 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     }
 
     function syncRailRefocusAssetCapsule(labelText) {
+      void labelText;
       const root = document.getElementById("doneDesktopQuickRailRefocusRoot");
       const img = document.getElementById("doneDesktopQuickRailRefocusImg");
       if (!root || !img) return;
-      const key = labelText === "Refocus" ? "focus" : "aware";
-      const src = RAIL_ASSET_CAPSULE_SRC[key];
-      root.setAttribute("data-rail-asset", key);
+      const src = RAIL_ASSET_CAPSULE_SRC.focus;
+      root.setAttribute("data-rail-asset", "focus");
       if (src && img.getAttribute("src") !== src) img.setAttribute("src", src);
-      syncRailAssetCapsuleName(root, key);
+      const nameEl = root.querySelector(".rail-asset-capsule__name");
+      if (nameEl && nameEl.textContent !== "Refocus") nameEl.textContent = "Refocus";
     }
 
     function syncRailMoveAssetCapsule(kindId) {
@@ -243470,10 +244082,33 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const todayKey = formatDateInputValue(new Date());
       const eventId = newRefocusEventId();
       state.refocus.clicks[eventId] = todayKey;
-      /* 局部刷新圆圈/标签；跳过 paint 脏标，避免每次点击触发 Done 整表重绘 */
-      saveState({ skipUiPaintDirty: true });
+      let refocusStat = null;
+      try {
+        if (typeof reconcileDailyStatDoneMessages === "function") {
+          refocusStat = reconcileDailyStatDoneMessages(new Date(), {
+            mode: "dates",
+            dates: [todayKey],
+            kinds: ["behavior"]
+          });
+        }
+      } catch (_dsRefocus) {}
+      /* 未改统计行时跳过整表重绘；21:25 之后更新当天那一行才刷新 Done */
+      if (refocusStat && refocusStat.changed) {
+        saveState({ lists: ["done"] });
+        if (typeof flushDailyStatUpserts === "function") flushDailyStatUpserts(refocusStat.items);
+      } else {
+        saveState({ skipUiPaintDirty: true });
+      }
       renderDoneRefocusChrome();
       scheduleNotifyAliyunDoneRealRefocus("refocus-click");
+      if (
+        refocusStat &&
+        refocusStat.changed &&
+        !paintDailyStatDoneRows(refocusStat.items) &&
+        typeof render === "function"
+      ) {
+        render();
+      }
     }
 
     function toggleDoneRefocusTrendsPanel() {
@@ -243624,10 +244259,33 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const todayKey = formatDateInputValue(new Date());
       ensureCelebrateState();
       state.celebrate.clicks[newCelebrateEventId()] = todayKey;
-      saveState({ skipUiPaintDirty: true });
+      let celebrateStat = null;
+      try {
+        if (typeof reconcileDailyStatDoneMessages === "function") {
+          celebrateStat = reconcileDailyStatDoneMessages(new Date(), {
+            mode: "dates",
+            dates: [todayKey],
+            kinds: ["behavior"]
+          });
+        }
+      } catch (_dsCelebrate) {}
+      if (celebrateStat && celebrateStat.changed) {
+        saveState({ lists: ["done"] });
+        if (typeof flushDailyStatUpserts === "function") flushDailyStatUpserts(celebrateStat.items);
+      } else {
+        saveState({ skipUiPaintDirty: true });
+      }
       renderCelebrateChip();
       playCelebrateClickFeedback();
       scheduleNotifyAliyunDoneRealCelebrate("celebrate-click");
+      if (
+        celebrateStat &&
+        celebrateStat.changed &&
+        !paintDailyStatDoneRows(celebrateStat.items) &&
+        typeof render === "function"
+      ) {
+        render();
+      }
     }
 
     function placeCelebrateChip() {
@@ -243811,8 +244469,26 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       if (!state.moveBreakDay || typeof state.moveBreakDay !== "object") {
         state.moveBreakDay = { dateKey: today, count: 0, ackedHours: [], ackedKindByHour: emptyMoveBreakKindByHour() };
       }
-      if (state.moveBreakDay.dateKey !== today) {
+      const prevMoveBreakKey =
+        state.moveBreakDay && typeof state.moveBreakDay.dateKey === "string"
+          ? state.moveBreakDay.dateKey
+          : "";
+      if (prevMoveBreakKey !== today) {
+        const staleMoveBreak =
+          /^\d{4}-\d{2}-\d{2}$/.test(prevMoveBreakKey) && prevMoveBreakKey < today;
+        let archivedDailyStat = null;
+        if (staleMoveBreak && typeof reconcileDailyStatDoneMessages === "function") {
+          try {
+            archivedDailyStat = reconcileDailyStatDoneMessages(new Date(), {
+              mode: "dates",
+              dates: [prevMoveBreakKey]
+            });
+          } catch (_dsArchive) {}
+        }
         state.moveBreakDay = { dateKey: today, count: 0, ackedHours: [], ackedKindByHour: emptyMoveBreakKindByHour() };
+        if (staleMoveBreak && typeof scheduleDailyStatPersist === "function") {
+          scheduleDailyStatPersist(archivedDailyStat && archivedDailyStat.items);
+        }
       }
       const hours = [];
       const seen = Object.create(null);
@@ -243951,7 +244627,20 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
       day.ackedKindByHour[String(hour)] = getDoneMoveHourlyKind(hour).id;
       day.count = Math.max(prevCount + 1, day.ackedHours.length);
+      let trainingStat = null;
+      try {
+        if (typeof reconcileDailyStatDoneMessages === "function") {
+          trainingStat = reconcileDailyStatDoneMessages(new Date(), {
+            mode: "dates",
+            dates: [formatDateInputValue(new Date())],
+            kinds: ["training"]
+          });
+        }
+      } catch (_dsTrain) {}
       saveState();
+      if (trainingStat && trainingStat.changed && typeof flushDailyStatUpserts === "function") {
+        flushDailyStatUpserts(trainingStat.items);
+      }
       /* 阿里云主路径：Firebase pulse 已 soft-skip，改走 Done 信封顶层 moveBreakDay */
       if (typeof notifyAliyunDoneRealMoveBreakDay === "function") {
         try {
@@ -243964,6 +244653,15 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         scheduleCloudSyncFullPushDeferred();
       }
       renderDoneMoveHourlySlogan();
+      if (
+        typeof trainingStat !== "undefined" &&
+        trainingStat &&
+        trainingStat.changed &&
+        !paintDailyStatDoneRows(trainingStat.items) &&
+        typeof render === "function"
+      ) {
+        render();
+      }
     }
 
     function initDoneMoveHourlyReminder() {
