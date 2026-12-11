@@ -19824,12 +19824,12 @@
       max-width: 100%;
       min-width: 0;
       margin: 0;
-      padding: 2px 0 4px;
+      padding: 0;
       flex: 1 1 auto;
       flex-direction: column;
       align-items: flex-start;
       justify-content: flex-start;
-      gap: 12px;
+      gap: 8px;
       min-height: 0;
     }
 
@@ -92739,31 +92739,58 @@
       }
     }
 
-    /* 执行意图 · 当前年岁目标：复用胶囊色，只放大到轮播槽。桌面/平板走默认，手机单独一档。 */
+    /*
+     * 执行意图 · 当前年岁目标：复用主模块胶囊色/阴影，仅轮播槽用紧凑尺寸。
+     * 不影响 #myGoalsModule。桌面/平板默认；手机再收一档（勿与桌面混写）。
+     */
+    #todayPlanCurrentAgeGoals {
+      gap: 8px;
+      padding: 0;
+    }
+
     #todayPlanCurrentAgeGoals .age-goal-countdown {
       width: fit-content;
       max-width: 100%;
-      font-size: 20px;
+      box-sizing: border-box;
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.35;
+      padding: 5px 11px;
       white-space: normal;
       overflow-wrap: anywhere;
+      text-align: left;
+    }
+
+    #todayPlanCurrentAgeGoals .age-goal-countdown-date-line {
+      display: block;
     }
 
     #todayPlanCurrentAgeGoals .age-goal-view-text {
       width: fit-content;
       max-width: 100%;
-      font-size: 18px;
+      box-sizing: border-box;
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.35;
+      padding: 3px 10px 4px;
       white-space: normal;
       overflow-wrap: anywhere;
+      text-align: left;
     }
 
     @media (max-width: 767px) {
+      #todayPlanCurrentAgeGoals {
+        gap: 7px;
+      }
+
       #todayPlanCurrentAgeGoals .age-goal-countdown {
-        font-size: 17px;
+        font-size: 14px;
+        padding: 4px 10px;
       }
 
       #todayPlanCurrentAgeGoals .age-goal-view-text {
-        font-size: 16px;
-        padding: 4px 12px 5px;
+        font-size: 12px;
+        padding: 3px 9px 3px;
       }
     }
 
@@ -123167,7 +123194,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261211a";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261211b";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -178293,7 +178320,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
 
 
     /** 年岁倒计时文案。时间轴与执行意图轮播共用，避免两边各写一套。 */
-    function fillAgeGoalCountdownElement(countdown, age, today, lunarFmt) {
+    function fillAgeGoalCountdownElement(countdown, age, today, lunarFmt, opts) {
       if (!lunarFmt) {
         countdown.innerHTML = wrapAgeGoalHighlightNumbers("当前环境不支持农历计算。");
         return null;
@@ -178308,25 +178335,32 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
       const diffDays = diffCalendarDaysUntilTargetDate(target, today);
       const targetDateLabel = formatIsoDate(target);
-      const dateIsoSpan = '<span class="age-goal-countdown-date">' + targetDateLabel + "</span>";
+      const dateIsoSpan =
+        '<span class="age-goal-countdown-date">' +
+        wrapAgeGoalHighlightNumbers(targetDateLabel) +
+        "</span>";
+      /* 轮播侧栏：日期单独一行，倒计时主体尽量压在两行以内。主模块不传此选项。 */
+      const dateOnOwnLine = !!(opts && opts.dateOnOwnLine);
+      const dateParen = dateOnOwnLine
+        ? '<span class="age-goal-countdown-date-line">（' + dateIsoSpan + "）</span>"
+        : "（" + dateIsoSpan + "）";
       if (diffDays > 0) {
-        countdown.innerHTML = wrapAgeGoalHighlightNumbers(
-          "距离" +
-            age +
-            "岁生日<span class=\"age-goal-countdown-remain\">仅剩</span> " +
-            diffDays +
-            " 天（" +
-            dateIsoSpan +
-            "）"
-        );
+        countdown.innerHTML =
+          wrapAgeGoalHighlightNumbers(
+            "距离" +
+              age +
+              "岁生日<span class=\"age-goal-countdown-remain\">仅剩</span> " +
+              diffDays +
+              " 天"
+          ) + dateParen;
       } else if (diffDays === 0) {
-        countdown.innerHTML = wrapAgeGoalHighlightNumbers(
-          "今天就是" + age + "岁生日（" + dateIsoSpan + "）"
-        );
+        countdown.innerHTML =
+          wrapAgeGoalHighlightNumbers("今天就是" + age + "岁生日") + dateParen;
       } else {
-        countdown.innerHTML = wrapAgeGoalHighlightNumbers(
-          "已过" + age + "岁生日 " + String(Math.abs(diffDays)) + " 天（" + dateIsoSpan + "）"
-        );
+        countdown.innerHTML =
+          wrapAgeGoalHighlightNumbers(
+            "已过" + age + "岁生日 " + String(Math.abs(diffDays)) + " 天"
+          ) + dateParen;
       }
       return target;
     }
@@ -178463,10 +178497,20 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           slots.push({ i: i, title: slot.title });
         }
       }
+      /* c3：紧凑排版 + 日期独占一行；签名变了才重建，热路径仍可跳过。 */
       const sig =
         age == null
           ? "none"
-          : String(age) + "#" + String(diffDays) + "#" + slots.map(function (s) { return s.i + ":" + s.title; }).join("|");
+          : "c3#" +
+            String(age) +
+            "#" +
+            String(diffDays) +
+            "#" +
+            slots
+              .map(function (s) {
+                return s.i + ":" + s.title;
+              })
+              .join("|");
       if (host.dataset.ageGoalSig === sig) return;
       host.dataset.ageGoalSig = sig;
       host.textContent = "";
@@ -178474,7 +178518,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const countdown = document.createElement("p");
       countdown.className = "age-goal-countdown";
       applyAgeGoalCapsuleTheme(countdown, age);
-      fillAgeGoalCountdownElement(countdown, age, today, lunarFmt);
+      fillAgeGoalCountdownElement(countdown, age, today, lunarFmt, { dateOnOwnLine: true });
       host.appendChild(countdown);
       slots.forEach(function (s) {
         const pill = document.createElement("p");
