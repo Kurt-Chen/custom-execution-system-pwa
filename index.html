@@ -123333,7 +123333,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261211g";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261211h";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -178637,7 +178637,27 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
 
     var todayPlanAgeGoalFitLock = false;
 
-    /** 四条胶囊收成当前换行下最长一行的宽度，不改文字、不改断行。 */
+    /** 四条胶囊宽度 = 最长一条子句（含分类词）的单行宽度 + 原有左右 padding。 */
+    function measureTodayPlanAgeGoalRow(nodes, cs) {
+      var row = document.createElement("span");
+      row.style.cssText = "position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;white-space:nowrap;display:inline-flex;width:max-content;max-width:none;";
+      row.style.font = cs.font;
+      row.style.fontWeight = cs.fontWeight;
+      row.style.letterSpacing = cs.letterSpacing;
+      for (var i = 0; i < nodes.length; i++) {
+        var clone = nodes[i].cloneNode(true);
+        clone.style.whiteSpace = "nowrap";
+        clone.style.maxWidth = "none";
+        clone.style.flex = "0 0 auto";
+        clone.style.width = "auto";
+        row.appendChild(clone);
+      }
+      document.body.appendChild(row);
+      var w = row.offsetWidth;
+      row.remove();
+      return w;
+    }
+
     function fitTodayPlanAgeGoalListWidth(list) {
       if (todayPlanAgeGoalFitLock || !list || !list.isConnected) return;
       var host = document.getElementById("todayPlanCurrentAgeGoals");
@@ -178645,41 +178665,29 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       todayPlanAgeGoalFitLock = true;
       try {
         var full = host.clientWidth;
-        list.style.width = "100%";
         var pills = list.querySelectorAll(".age-goal-view-text");
-        var maxBox = 0;
+        var maxInner = 0;
+        var chrome = 0;
         for (var i = 0; i < pills.length; i++) {
           var pill = pills[i];
-          var box = pill.getBoundingClientRect();
-          if (box.width < 1) continue;
           var cs = window.getComputedStyle(pill);
-          var extra = (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0);
-          var texts = [];
-          var stack = [pill];
-          while (stack.length) {
-            var node = stack.pop();
-            if (node.nodeType === 3) {
-              if (node.data && node.data.trim()) texts.push(node);
-            } else if (node.childNodes) {
-              for (var c = 0; c < node.childNodes.length; c++) stack.push(node.childNodes[c]);
+          chrome = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+          var cat = pill.querySelector(".today-plan-age-goal-cat");
+          var clauses = pill.querySelectorAll(".today-plan-age-goal-clause");
+          if (clauses.length) {
+            for (var k = 0; k < clauses.length; k++) {
+              var lineNodes = cat ? [cat, clauses[k]] : [clauses[k]];
+              maxInner = Math.max(maxInner, measureTodayPlanAgeGoalRow(lineNodes, cs));
             }
-          }
-          for (var t = 0; t < texts.length; t++) {
-            var range = document.createRange();
-            range.selectNodeContents(texts[t]);
-            var rects = range.getClientRects();
-            for (var r = 0; r < rects.length; r++) {
-              if (rects[r].width < 1) continue;
-              var used = rects[r].right - box.left + extra;
-              if (used > maxBox) maxBox = used;
-            }
+          } else {
+            maxInner = Math.max(maxInner, measureTodayPlanAgeGoalRow([pill], cs));
           }
         }
-        if (maxBox < 1) {
+        if (maxInner < 1) {
           list.style.width = "";
           return;
         }
-        var target = Math.ceil(maxBox) + 1;
+        var target = Math.ceil(maxInner + chrome) + 2;
         if (target > full) target = full;
         list.style.width = target + "px";
       } finally {
