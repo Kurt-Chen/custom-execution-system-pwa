@@ -1,15 +1,16 @@
-# PWA 长期性能自动体检（只读 · 完全运行在 GitHub Actions 云端）
-# - 不依赖本机开机、Cursor、本地浏览器
-# - 测正式 GitHub Pages；不改业务代码；不自动 commit/push/部署
-# - 北京时间每月 1日、16日 08:17 = UTC 00:17
-# - 1 日自动升级为 monthly；16 日为 biweekly
-# - 仅失败 / 明显退化 / 环境故障时开 Issue 通知（PASS 与 PASS_WITH_WARNINGS 不打扰）
+# PWA 长期性能自动体检（隔离 · GitHub Actions）
+# - 用本次检出的页面在本机静态服务上测，不打开正式房间，不向正式云写数据
+# - 只把指标摘要提交回 main；不部署业务页面
+# - 北京时间每月 1日、16日 08:17，同日 20:17 补跑；16 小时内已有记录则跳过
+# - 1 日为 monthly；16 日为 biweekly
 name: PWA performance check
 
 on:
   schedule:
     # 北京时间无夏令时：UTC+8 → 本地 08:17 = UTC 00:17
     - cron: "17 0 1,16 * *"
+    # 同一天补跑。若 16 小时内已有体检记录则脚本直接跳过，避免打两次。
+    - cron: "17 12 1,16 * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -22,12 +23,12 @@ on:
           - full
         default: biweekly
       target_url:
-        description: "正式站 URL"
+        description: "留空则测本次检出。不要填正式站。"
         required: false
-        default: "https://kurt-chen.github.io/custom-execution-system-pwa/"
+        default: "http://127.0.0.1:8765/"
 
 permissions:
-  contents: read
+  contents: write
   issues: write
   actions: read
 
@@ -88,16 +89,21 @@ jobs:
           if [ -f package-lock.json ]; then npm ci; else npm install; fi
           npx playwright install --with-deps chromium
 
+      - name: Serve the checkout
+        working-directory: ${{ github.workspace }}
+        run: python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/perf-ci-http.log 2>&1 &
+
       - name: Run performance healthcheck
         id: run
         continue-on-error: true
         env:
-          PERF_CI_URL: ${{ github.event.inputs.target_url || 'https://kurt-chen.github.io/custom-execution-system-pwa/' }}
+          PERF_CI_URL: http://127.0.0.1:8765/
           PERF_CI_MODE: ${{ steps.mode.outputs.mode }}
           PERF_CI_GLOBAL_TIMEOUT_MS: "900000"
-          PERF_UNLOCK_PASSWORD: ${{ secrets.PERF_UNLOCK_PASSWORD }}
+          PERF_CI_ISOLATED: "1"
+          PERF_CI_SKIP_IF_RECENT: ${{ github.event_name == 'schedule' && '1' || '0' }}
           PERF_HISTORY_DIR: ${{ github.workspace }}/docs/performance-history
-          PERF_CI_STATE_DIR: ${{ github.workspace }}/perf/ci/.ci-state
+          PERF_CI_STATE_DIR: ${{ github.workspace }}/docs/performance-history
         run: npm run healthcheck
 
       - name: Upload report artifact (90 天归档)
@@ -124,6 +130,21 @@ jobs:
             perf/ci/.ci-state
             docs/performance-history/_ci_cache
           key: pwa-perf-streak-v1-${{ github.run_id }}
+
+      - name: Commit metrics-only history
+        if: always()
+        run: node perf/ci/publish-history.mjs
+        working-directory: ${{ github.workspace }}
+
+      - name: Push metrics-only history
+        if: always() && github.ref == 'refs/heads/main'
+        working-directory: ${{ github.workspace }}
+        run: |
+          if git status --porcelain -- docs/performance-history | grep -q .; then
+            echo "history commit left unpushed changes outside the publisher"
+            exit 1
+          fi
+          git push origin HEAD:main
 
       - name: Notify only on failure / regression / infra
         if: always() && steps.run.outcome != 'success'

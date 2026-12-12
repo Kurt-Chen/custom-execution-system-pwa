@@ -4,3 +4,10 @@
 
 | 时间 | 模式 | 判定 | 缓存 | 需人工 | 条目 |
 |------|------|------|------|--------|------|
+| 2026-11-16T06:24:09.000Z | biweekly | REGRESSION | exec-system-pwa-v20261115k | 是 | entries/20261116-historical-biweekly.json |
+| 2026-12-01T16:02:06.000Z | monthly | REGRESSION | exec-system-pwa-v20261126q | 是 | entries/20261201-historical-monthly.json |
+| 2026-12-12T03:39:20.343Z | biweekly | PASS_WITH_WARNINGS | exec-system-pwa-v20261212b | 否 | entries/2026-12-12T03-39-44-406Z.json |
+| 2026-12-12T03:41:38.335Z | biweekly | PASS | exec-system-pwa-v20261212b | 否 | entries/2026-12-12T03-42-02-234Z.json |
+| 2026-12-12T03:43:26.373Z | biweekly | PASS | exec-system-pwa-v20261212b | 否 | entries/2026-12-12T03-43-50-428Z.json |
+| 2026-12-12T03:45:01.575Z | biweekly | PASS | exec-system-pwa-v20261212b | 否 | entries/2026-12-12T03-45-25-607Z.json |
+| 2026-12-12T03:45:53.749Z | monthly | PASS | exec-system-pwa-v20261212b | 否 | entries/2026-12-12T03-46-19-515Z.json |

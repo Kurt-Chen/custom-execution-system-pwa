@@ -3,6 +3,7 @@
  */
 import fs from "fs";
 import path from "path";
+import { publicMeasured } from "./metrics.mjs";
 
 export function ensureDir(p) {
   fs.mkdirSync(p, { recursive: true });
@@ -80,9 +81,36 @@ export function writeHistoryEntry(historyDir, report, stamp) {
   };
 
   const entryPath = path.join(entriesDir, `${stamp}.json`);
+  const safeComparison = report.comparison
+    ? {
+        severity: report.comparison.severity,
+        findings: (report.comparison.findings || []).map((f) => ({
+          kind: f.kind,
+          severity: f.severity,
+          metric: f.metric,
+          message: f.message,
+          current: f.current,
+          limit: f.limit,
+          baseline: f.baseline,
+          ratio: f.ratio
+        })),
+        streak: report.comparison.streak
+          ? { updatedAt: report.comparison.streak.updatedAt, metrics: report.comparison.streak.metrics }
+          : null
+      }
+    : null;
   fs.writeFileSync(
     entryPath,
-    JSON.stringify({ summary, reportRef: `perf/ci/reports/healthcheck-${stamp}.json`, measured: report.measured, comparison: report.comparison }, null, 2)
+    JSON.stringify(
+      {
+        summary,
+        reportRef: `perf/ci/reports/healthcheck-${stamp}.json`,
+        measured: publicMeasured(report.measured),
+        comparison: safeComparison
+      },
+      null,
+      2
+    )
   );
 
   const md = [

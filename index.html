@@ -138538,6 +138538,7 @@
 
 
     function scheduleAliyunSyncPrimaryBootPull() {
+      if (isPerfCiNetworkIsolated()) return;
       if (!isAliyunSyncPrimaryEnabled()) {
         markAliyunSyncPrimaryInitialPullSettled("primary-off");
         return;
@@ -139487,6 +139488,9 @@
     }
 
     async function runAliyunSyncPrimaryNearRealtimePull(reason) {
+      if (isPerfCiNetworkIsolated()) {
+        return { ok: false, skipped: true, reason: "perf-ci-isolated" };
+      }
       if (
         typeof syncStallDiagShouldSkipAliyunWork === "function" &&
         syncStallDiagShouldSkipAliyunWork()
@@ -139740,6 +139744,7 @@
     }
 
     function scheduleAliyunSyncPrimaryNearRealtimePull(reason) {
+      if (isPerfCiNetworkIsolated()) return;
       if (!isAliyunSyncPrimaryEnabled()) return;
       if (aliyunSyncPrimaryVisiblePullTimer) clearTimeout(aliyunSyncPrimaryVisiblePullTimer);
       aliyunSyncPrimaryVisiblePullTimer = window.setTimeout(function () {
@@ -139797,6 +139802,7 @@
     }
 
     function startAliyunSyncPrimaryForegroundPoll() {
+      if (isPerfCiNetworkIsolated()) return;
       stopAliyunSyncPrimaryForegroundPoll();
       if (!isAliyunSyncPrimaryEnabled()) return;
       restartAliyunSyncPrimaryPollIntervalOnly();
@@ -156055,6 +156061,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     } catch (_tpWin) {}
 
     async function aliyunExpFetchJson(method, url, bodyObj) {
+      if (isPerfCiNetworkIsolated()) {
+        return { status: 0, ok: false, skipped: true, reason: "perf-ci-isolated", data: null, bytes: 0, elapsedMs: 0 };
+      }
       const opts = {
         method: method,
         headers: { Accept: "application/json" }
@@ -162754,7 +162763,58 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
     }
 
+    /** 性能测试隔离：仅当页面在脚本前设置 __PERF_CI_ISOLATED 时跳过云读写。正常使用不会设置该标志。 */
+    function isPerfCiNetworkIsolated() {
+      try {
+        return typeof window !== "undefined" && window.__PERF_CI_ISOLATED === true;
+      } catch (_perfIso) {
+        return false;
+      }
+    }
+
+    /** 仅隔离体检可拉长落盘合并窗。正式页面上该标志为假，函数直接返回。 */
+    function perfCiHoldCoalesceWindow(hold) {
+      if (!isPerfCiNetworkIsolated()) return false;
+      cloudSyncSuppressPush = !!hold;
+      return true;
+    }
+
+    /** 仅隔离体检写入合成记录，用来测大体量 stringify。不碰正式云。 */
+    function perfCiSeedSyntheticState() {
+      if (!isPerfCiNetworkIsolated()) return { seeded: false };
+      if (typeof state === "undefined" || !state) return { seeded: false };
+      const done = [];
+      for (let i = 0; i < 2000; i++) {
+        done.push({
+          id: "perf-ci-" + i,
+          text: "合成记录 " + (i % 20),
+          completed: true,
+          completedAt: 1700000000000 + i * 1000,
+          habitMeta: {
+            key: i % 2 ? "mauiHabit" : "earlyWake",
+            date: "2020-03-" + String((i % 28) + 1).padStart(2, "0")
+          }
+        });
+      }
+      const habitCheckins = {};
+      for (let d = 1; d <= 90; d++) {
+        const day = "2020-03-" + String((d % 28) + 1).padStart(2, "0");
+        habitCheckins[day] = { earlyWake: true, mauiHabit: true, tabata: d % 3 === 0 };
+      }
+      state.done = done;
+      state.habitCheckins = habitCheckins;
+      if (!state.syncTombstones || typeof state.syncTombstones !== "object") state.syncTombstones = {};
+      state.syncTombstones["perf-ci-synthetic"] = 1700000000000;
+      return { seeded: true, doneCount: done.length, checkinDays: 90 };
+    }
+
+    try {
+      window.perfCiHoldCoalesceWindow = perfCiHoldCoalesceWindow;
+      window.perfCiSeedSyntheticState = perfCiSeedSyntheticState;
+    } catch (_perfCiExpose) {}
+
     function scheduleCloudSyncPush() {
+      if (isPerfCiNetworkIsolated()) return;
       if (cloudSyncSuppressPush) return;
       if (
         typeof shouldSkipFirebaseCloudSyncBootForAliyunPrimary === "function" &&
@@ -162781,6 +162841,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
 
     /** 全量上传（读整房间 + merge + v2 分片）；仅重试/空闲时调用，勿在每次 saveState 调用 */
     function pushStateToCloudFull() {
+      if (isPerfCiNetworkIsolated()) return;
       if (!cloudSyncReady || cloudSyncApplyingRemote || !cloudSyncRef) return;
       if (cloudSyncPushing) {
         scheduleCloudSyncFullPushDeferred();
@@ -164099,6 +164160,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
      * 不阻塞启动/UI；合并规则仍走既有 applyCloudPayloadWithMerge。
      */
     async function runCloudSyncTransaction(opts) {
+      if (isPerfCiNetworkIsolated()) return;
       const options = opts || {};
       const reason = String(options.reason || "incremental");
       const mode =
@@ -238208,6 +238270,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
      * 同步开始前先 warm-open IndexedDB（只建连、不写 state），避免第一次 persist 付 cold open。
      */
     function scheduleDeferredCloudSyncBoot() {
+      if (typeof isPerfCiNetworkIsolated === "function" && isPerfCiNetworkIsolated()) return;
       const start = function () {
         const go = function () {
           try {
