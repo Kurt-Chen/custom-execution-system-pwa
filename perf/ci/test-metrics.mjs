@@ -8,7 +8,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { compareToCiBaseline } from "./compare.mjs";
 import { loadStreakState, saveStreakState, shouldSkipScheduledRerun, updateStreakAndEscalate } from "./history.mjs";
-import { assertLoopbackTarget } from "./network-wall.mjs";
+import { assertLoopbackTarget, noteFinishedRequest } from "./network-wall.mjs";
 import {
   classifyCacheAdvance,
   isAliyunHost,
@@ -170,4 +170,83 @@ testSkipOnlySameDayPass();
 testLoopbackOnly();
 testAbsoluteOnlySentence();
 testImmediateFlushFailsBurstCeiling();
+testFinishedRequestCounterMoves();
+testHarnessDoesNotUsePageRequest();
+testRelativeDetection();
 console.log("perf-ci unit checks ok");
+
+function envOk() {
+  return { runnerOs: "Linux", browser: "chromium", targetUrl: "http://127.0.0.1:8765/" };
+}
+
+function baselineWith(metrics) {
+  return {
+    metrics,
+    thresholds: {
+      warningRatio: 1.25,
+      regressionRatio: 1.6,
+      nearZeroWarningDeltaMs: 100,
+      nearZeroRegressionDeltaMs: 400,
+      absoluteCeilings: {
+        bootToInteractiveMs: 60000,
+        stringifyMs_B: 2000,
+        persistCount_B: 3,
+        longTaskMaxMs_B: 8000
+      }
+    },
+    environment: { runnerOs: "Linux", browser: "chromium", targetUrl: "http://127.0.0.1:8765/" }
+  };
+}
+
+function testFinishedRequestCounterMoves() {
+  const safety = { completedNonLoopback: 0 };
+  assert.strictEqual(noteFinishedRequest(safety, "http://127.0.0.1:8765/index.html"), false);
+  assert.strictEqual(safety.completedNonLoopback, 0);
+  assert.strictEqual(
+    noteFinishedRequest(safety, "https://exec-smoke-a-gbhrcsrizq.cn-hangzhou.fcapp.run/"),
+    true
+  );
+  assert.strictEqual(safety.completedNonLoopback, 1);
+}
+
+function testHarnessDoesNotUsePageRequest() {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const files = ["biweekly-healthcheck.mjs", "fault-injection.mjs"];
+  for (let i = 0; i < files.length; i++) {
+    const text = fs.readFileSync(path.join(dir, files[i]), "utf8");
+    assert.strictEqual(text.includes("page.request"), false, files[i]);
+    assert.strictEqual(text.includes("context.request."), false, files[i]);
+  }
+}
+
+function testRelativeDetection() {
+  const normal = compareToCiBaseline(
+    baselineWith({ bootToInteractiveMs: 1500, stringifyMs_B: 2, persistCount_B: 2 }),
+    { boot: { toInteractiveMs: 1600 }, scenarioB: { burst: { stringifyMs: 3, persistCount: 2 } } },
+    envOk()
+  );
+  assert.strictEqual(normal.severity, "ok");
+
+  const mild = compareToCiBaseline(
+    baselineWith({ bootToInteractiveMs: 1500 }),
+    { boot: { toInteractiveMs: 1900 } },
+    envOk()
+  );
+  assert.strictEqual(mild.severity, "warning");
+
+  const severe = compareToCiBaseline(
+    baselineWith({ bootToInteractiveMs: 1500 }),
+    { boot: { toInteractiveMs: 5000 } },
+    envOk()
+  );
+  assert.strictEqual(severe.severity, "regression");
+  assert.ok(severe.findings.some((f) => f.kind === "relative"));
+
+  const near = compareToCiBaseline(
+    baselineWith({ stringifyMs_B: 2 }),
+    { scenarioB: { burst: { stringifyMs: 500 } } },
+    envOk()
+  );
+  assert.strictEqual(near.severity, "regression");
+  assert.ok(near.findings.some((f) => f.kind === "relative_absolute_delta"));
+}
