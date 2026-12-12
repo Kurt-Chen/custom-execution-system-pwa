@@ -13,7 +13,8 @@
 
 | 触发 | 说明 |
 |------|------|
-| 定时 | 每月 **1 日、16 日** **北京时间 08:17**（UTC `17 0 1,16 * *`） |
+| 定时 | 每月 **1 日、16 日** **北京时间 08:17**（UTC `17 0 1,16 * *`），同日 **20:17** 补跑一次 |
+| 补跑 | 若 16 小时内已有体检记录，定时触发会跳过。手动触发不跳过。GitHub 定时本身不保证准点 |
 | 自动模式 | 1 日 → `monthly`；16 日 → `biweekly` |
 | 手动 | Actions → **PWA performance check** → **Run workflow** |
 
@@ -33,9 +34,19 @@
 3. Artifact `perf-healthcheck-<run_id>`（保留 **90 天**）  
 4. 异常时看带 `perf-ci` 标签的 Issue  
 
+## 数据安全
+
+定时体检设置 `PERF_CI_ISOLATED=1`：页面脚本看到 `__PERF_CI_ISOLATED` 后不发起云同步，路由层拦截阿里云与 Firebase，并且不注入正式站密码。`saveState` 突发只在这个标记为真时执行，数据留在当次浏览器里。
+
+视口结果是 Playwright 模拟（`viewport-simulation`），不是真机。跨设备同步准确性标为未验证。
+
+## 历史
+
+通过的指标摘要写入 `docs/performance-history/`，只提交这一目录。连续计数存在同目录的 `streak-state.json`，不依赖 Actions cache。缓存名相对 golden-v1 前进记为 info，不升级为警告。
+
 ## 可选 Secret
 
-- `PERF_UNLOCK_PASSWORD`：正式站锁屏密码（没有则尝试 `unlockApp()`）
+- `PERF_UNLOCK_PASSWORD`：仅当手动设置 `PERF_CI_ALLOW_PRODUCTION_UNLOCK=1` 时才会使用。定时任务不使用它。
 
 ## 长期禁用风险（GitHub）
 

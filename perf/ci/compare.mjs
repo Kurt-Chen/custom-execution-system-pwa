@@ -1,6 +1,8 @@
 /**
  * CI 同环境基线对比（只读）。不修改业务代码。
  */
+import { classifyCacheAdvance } from "./metrics.mjs";
+
 export function fingerprintEnv(info) {
   return {
     runnerOs: info.runnerOs || process.platform,
@@ -14,7 +16,11 @@ export function envDrift(baseline, current) {
   if (!baseline || !baseline.environment) return { drifted: false, reasons: [] };
   const reasons = [];
   const be = baseline.environment;
-  if (be.runnerOs && current.runnerOs && be.runnerOs !== current.runnerOs) {
+  if (
+    be.runnerOs &&
+    current.runnerOs &&
+    be.runnerOs.toLowerCase() !== current.runnerOs.toLowerCase()
+  ) {
     reasons.push(`runnerOs ${be.runnerOs} → ${current.runnerOs}`);
   }
   if (be.browser && current.browser && be.browser !== current.browser) {
@@ -78,16 +84,11 @@ export function compareToCiBaseline(baseline, measured, env) {
   ceil("habitIndexQueryMs_sample", measured.habit && measured.habit.sampleQueryMs);
 
   if (measured.cacheName && baseline.formalReference && baseline.formalReference.expectedCacheName) {
-    if (measured.cacheName !== baseline.formalReference.expectedCacheName) {
-      findings.push({
-        kind: "cache_mismatch",
-        severity: "warning",
-        metric: "cacheName",
-        current: measured.cacheName,
-        expected: baseline.formalReference.expectedCacheName,
-        message: `线上缓存名与黄金基准记录不一致（可能已发新版）：${measured.cacheName}`
-      });
-    }
+    const advance = classifyCacheAdvance(
+      measured.cacheName,
+      baseline.formalReference.expectedCacheName
+    );
+    if (advance) findings.push(advance);
   }
 
   const proposedMetrics = {

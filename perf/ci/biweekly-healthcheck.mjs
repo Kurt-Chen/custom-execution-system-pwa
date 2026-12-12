@@ -1,7 +1,7 @@
 /**
- * 每半月 PWA 性能体检（只读 · 测正式 GitHub Pages）
- * - 不改业务代码、不写云端破坏性操作、不自动 commit
- * - 超时保护，禁止无限等待
+ * 每半月 PWA 性能体检。
+ * 默认同进程隔离：不解锁正式房间、不把 saveState 打到正式云。
+ * 未设置 __PERF_CI_ISOLATED 时拒绝执行会落盘的突发保存。
  */
 import fs from "fs";
 import path from "path";
@@ -15,6 +15,12 @@ import {
   writeHistoryEntry,
   writeDiagnosisMarkdown
 } from "./history.mjs";
+import {
+  CURRENT_HABIT_PROBE_KEYS,
+  SIMULATED_VIEWPORTS,
+  isProductionCloudHost
+} from "./metrics.mjs";
+import { analyzeHtml } from "./page-weight.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
@@ -23,6 +29,8 @@ const GLOBAL_TIMEOUT_MS = Number(process.env.PERF_CI_GLOBAL_TIMEOUT_MS || 12 * 6
 const NAV_TIMEOUT_MS = 90_000;
 const STEP_TIMEOUT_MS = 120_000;
 const CHECK_MODE = String(process.env.PERF_CI_MODE || "biweekly").toLowerCase();
+const ISOLATED = process.env.PERF_CI_ISOLATED !== "0";
+const ALLOW_PRODUCTION_UNLOCK = process.env.PERF_CI_ALLOW_PRODUCTION_UNLOCK === "1";
 const HISTORY_DIR = process.env.PERF_HISTORY_DIR || path.join(ROOT, "docs/performance-history");
 const STATE_DIR = process.env.PERF_CI_STATE_DIR || path.join(__dirname, ".ci-state");
 
@@ -52,7 +60,54 @@ async function withTimeout(promise, ms, label) {
   }
 }
 
+function recentHistoryAt(historyDir, withinMs) {
+  const entries = path.join(historyDir, "entries");
+  if (!fs.existsSync(entries)) return null;
+  const now = Date.now();
+  const names = fs.readdirSync(entries);
+  for (let i = 0; i < names.length; i++) {
+    if (!names[i].endsWith(".json")) continue;
+    try {
+      const j = JSON.parse(fs.readFileSync(path.join(entries, names[i]), "utf8"));
+      const at = Date.parse(j.summary && j.summary.at);
+      const verdict = j.summary && j.summary.verdict;
+      if (!Number.isFinite(at) || verdict === "SKIPPED_RECENT") continue;
+      if (now - at < withinMs) return j.summary.at;
+    } catch (_e) {}
+  }
+  return null;
+}
+
+async function installIsolation(context) {
+  const safety = { blocked: [], cloudWritesCompleted: 0 };
+  await context.addInitScript(() => {
+    window.__PERF_CI_ISOLATED = true;
+  });
+  await context.route("**/*", (route) => {
+    const req = route.request();
+    const url = req.url();
+    const method = req.method();
+    const cloud = isProductionCloudHost(url);
+    if (cloud || (method !== "GET" && method !== "HEAD")) {
+      safety.blocked.push({
+        method,
+        cloud,
+        host: (() => {
+          try { return new URL(url).hostname; } catch (_e) { return ""; }
+        })(),
+        path: (() => {
+          try { return new URL(url).pathname.slice(0, 80); } catch (_e) { return ""; }
+        })()
+      });
+      return route.abort();
+    }
+    return route.continue();
+  });
+  return safety;
+}
+
 async function unlock(page) {
+  if (ISOLATED || !ALLOW_PRODUCTION_UNLOCK) return;
   await page.evaluate(() => {
     try {
       sessionStorage.removeItem("todo-app-auth-session-lock-v1");
@@ -136,6 +191,13 @@ function pageHelpers() {
 }
 
 async function main() {
+  if (process.env.PERF_CI_SKIP_IF_RECENT === "1") {
+    const previous = recentHistoryAt(HISTORY_DIR, 16 * 60 * 60 * 1000);
+    if (previous) {
+      console.log(JSON.stringify({ verdict: "SKIPPED_RECENT", previous }));
+      process.exit(0);
+    }
+  }
   const started = Date.now();
   const url = argUrl().replace(/\/?$/, "/");
   const baselinePath = path.join(__dirname, "ci-baseline.json");
@@ -156,9 +218,11 @@ async function main() {
     unverifiable: [
       "aliyun_monthly_bill_cny",
       "true_dual_device_sync",
-      "github_actions_schedule_disabled_status"
+      "github_actions_schedule_disabled_status",
+      "physical_device",
+      "long_run_memory_leak"
     ],
-    note: "只读体检；不修改业务代码；不自动 commit；阿里云账单等项在 CI 中标记为不可验证"
+    note: "隔离体检：不解锁正式房间，不把 saveState 推到正式云。视口为模拟。未测项保持未验证。黄金基准不改写。"
   };
 
   let browser;
@@ -178,9 +242,11 @@ async function main() {
       "chromium.launch"
     );
     const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
+      viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 1
     });
+    let safety = { blocked: [], cloudWritesCompleted: 0 };
+    if (ISOLATED) safety = await installIsolation(context);
     const page = await context.newPage();
     page.setDefaultTimeout(STEP_TIMEOUT_MS);
     const chromeVer = await browser.version();
@@ -218,8 +284,17 @@ async function main() {
       ...bootInfo
     };
     report.measured.cacheName = bootInfo.cacheName;
+    try {
+      const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+      report.measured.pageWeight = analyzeHtml(html);
+    } catch (_w) {}
+    const warmT0 = Date.now();
+    await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+    await withTimeout(waitAppReady(page), remain(), "warmReady");
+    report.measured.boot.warmToInteractiveMs = Date.now() - warmT0;
+    report.measured.boot.coldToInteractiveMs = bootMs;
 
-    /* ---- 场景 A：轻量同步观察（单次 near-realtime，避免打满正文） ---- */
+    /* ---- 场景 A：隔离时只观察主线程，不拉正式云 ---- */
     const scenarioA = await withTimeout(
       page.evaluate(async () => {
         function sleep(ms) {
@@ -242,6 +317,9 @@ async function main() {
         } catch (_o) {}
         const netBefore = performance.getEntriesByType("resource").length;
         const t0 = performance.now();
+        if (window.__PERF_CI_ISOLATED === true) {
+          await sleep(2000);
+        } else {
         try {
           if (typeof __diagClearAliyunPullInFlight === "function") __diagClearAliyunPullInFlight();
         } catch (_c) {}
@@ -252,6 +330,7 @@ async function main() {
             await runAliyunSyncPrimaryNearRealtimePull("poll");
           }
         } catch (_p) {}
+        }
         let waited = 0;
         while (waited < 20000) {
           let inflight = false;
@@ -272,20 +351,28 @@ async function main() {
         }
         const perf =
           typeof getCloudSyncPerfSnapshot === "function" ? getCloudSyncPerfSnapshot() : null;
-        const aliyunReqs = performance
-          .getEntriesByType("resource")
-          .slice(netBefore)
-          .filter((e) => /aliyun|oss|fc\.|execute-api|sync|rooms/i.test(String(e.name || "")));
+        const fresh = performance.getEntriesByType("resource").slice(netBefore);
+        const loose = fresh.filter((e) => /aliyun|oss|fc\.|execute-api|sync|rooms/i.test(String(e.name || "")));
+        const precise = fresh.filter((e) => {
+          try {
+            const h = new URL(String(e.name || "")).hostname;
+            return /(^|\.)aliyuncs\.com$|(^|\.)aliyun\.com$|(^|\.)alicdn\.com$/i.test(h);
+          } catch (_h) {
+            return false;
+          }
+        });
         return {
           elapsedMs: Math.round(performance.now() - t0),
           waitedMs: waited,
+          isolatedIdle: window.__PERF_CI_ISOLATED === true,
           longTaskMaxMs: Math.round(lt.maxMs * 10) / 10,
           longTaskCount: lt.count,
           stringifyCount: perf && perf.stringifyCount,
           stringifyMs: perf && perf.stringifyMs,
           persistCount: perf && perf.persistCount,
           persistMs: perf && perf.persistMs,
-          aliyunReqCount: aliyunReqs.length,
+          aliyunReqCount: precise.length,
+          aliyunReqCountLoose: loose.length,
           machine:
             typeof getCloudSyncMachineStatus === "function" ? getCloudSyncMachineStatus() : null
         };
@@ -295,67 +382,13 @@ async function main() {
     );
     report.measured.scenarioA = scenarioA;
 
-    /* ---- Habit / Forge 探针（本地计算，不写云） ---- */
-    const habitForge = await page.evaluate(() => {
-      const out = { habit: null, forge: null };
-      try {
-        if (window.__habitDoneDayIndex && typeof window.__habitDoneDayIndex.stats === "function") {
-          const st0 = window.__habitDoneDayIndex.stats();
-          const t0 = performance.now();
-          let n = 0;
-          /* 索引通过 getHabitDoneRowsForDay 命中；无独立 query API */
-          if (typeof getHabitDoneRowsForDay === "function") {
-            const keys = ["weightAndBodyFat", "pushups", "reading", "meditation", "walk"];
-            for (let i = 0; i < 40; i++) {
-              getHabitDoneRowsForDay(keys[i % keys.length], "2099-01-01");
-              n++;
-            }
-          }
-          const sampleQueryMs = Math.round(((performance.now() - t0) / Math.max(1, n)) * 1000) / 1000;
-          out.habit = {
-            stats: st0,
-            sampleQueryMs,
-            queries: n
-          };
-        }
-      } catch (e) {
-        out.habit = { error: String(e && e.message ? e.message : e) };
-      }
-      try {
-        if (window.__forgeWpCanonKeyCache) {
-          if (typeof window.__forgeWpCanonKeyCache.resetStats === "function") {
-            window.__forgeWpCanonKeyCache.resetStats();
-          }
-          if (typeof window.__forgeWpCanonKeyCache.clear === "function") {
-            window.__forgeWpCanonKeyCache.clear();
-          }
-          const labels = ["深蹲", "卧推", "硬拉", "引体向上", "绕颈", "深蹲", "卧推", "硬拉"];
-          for (let i = 0; i < 2000; i++) {
-            if (typeof forgeWpCanonicalPrimaryTaskKey === "function") {
-              forgeWpCanonicalPrimaryTaskKey(labels[i % labels.length]);
-            }
-          }
-          const st =
-            typeof window.__forgeWpCanonKeyCache.stats === "function"
-              ? window.__forgeWpCanonKeyCache.stats()
-              : null;
-          const hits = (st && st.hits) || 0;
-          const misses = (st && st.misses) || 0;
-          const total = hits + misses;
-          out.forge = {
-            stats: st,
-            hitRatePct: total ? Math.round((hits / total) * 100000) / 1000 : null
-          };
-        }
-      } catch (e2) {
-        out.forge = { error: String(e2 && e2.message ? e2.message : e2) };
-      }
-      return out;
+    /* 合成数据只活在这次浏览器里，用来测大体量 stringify，不上传。 */
+    report.measured.synthetic = await page.evaluate(() => {
+      if (typeof perfCiSeedSyntheticState !== "function") return { seeded: false, reason: "helper-missing" };
+      return perfCiSeedSyntheticState();
     });
-    report.measured.habit = habitForge.habit;
-    report.measured.forge = habitForge.forge;
 
-    /* ---- 场景 B：本地 save 突发（测 stringify/persist 去重；不强制全量云下载） ---- */
+    /* ---- 场景 B：隔离后的合并窗口保存。未隔离则不调用 saveState ---- */
     const scenarioB = await withTimeout(
       page.evaluate(async () => {
         function sleep(ms) {
@@ -379,30 +412,28 @@ async function main() {
           performance.memory && performance.memory.usedJSHeapSize
             ? performance.memory.usedJSHeapSize
             : null;
-        /* 尽量在 pull 窗口内触发 coalesce：短拉 + 突发 save */
-        try {
-          if (typeof __diagClearAliyunPullInFlight === "function") __diagClearAliyunPullInFlight();
-        } catch (_c) {}
-        let pullP = null;
-        try {
-          if (typeof runAliyunSyncPrimaryNearRealtimePull === "function") {
-            pullP = runAliyunSyncPrimaryNearRealtimePull("poll");
-          }
-        } catch (_p) {}
+        /* 未隔离时禁止 saveState，避免写正式房间。 */
+        if (typeof perfCiHoldCoalesceWindow !== "function" || !perfCiHoldCoalesceWindow(true)) {
+          return { skipped: true, reason: "refused-without-isolation" };
+        }
+        /*
+         * 12 次保存间隔 40ms，全部落在 2200ms 合并窗内。
+         * 旧体检每 350ms 保存一次，而普通防抖是 400ms，会拆成约 10 次 persist。
+         */
         for (let i = 0; i < 12; i++) {
           try {
             if (typeof saveState === "function") saveState();
           } catch (_s) {}
-          await sleep(350);
+          await sleep(40);
         }
-        try {
-          if (pullP) await pullP;
-        } catch (_e) {}
+        await sleep(2400);
         try {
           if (typeof flushLocalPersistedState === "function") flushLocalPersistedState("force");
           await (typeof statePersistQueue !== "undefined" ? statePersistQueue : Promise.resolve());
         } catch (_f) {}
-        await sleep(800);
+        try {
+          perfCiHoldCoalesceWindow(false);
+        } catch (_restore) {}
         /* FPS 取样 3s */
         const fps = await new Promise((resolve) => {
           const start = performance.now();
@@ -446,6 +477,70 @@ async function main() {
       "scenarioB"
     );
     report.measured.scenarioB = scenarioB;
+
+    /* ---- Habit / Forge 探针（本地计算，不写云） ---- */
+    const habitForge = await page.evaluate(() => {
+      const out = { habit: null, forge: null };
+      try {
+        if (typeof window.invalidateHabitDoneDayIndex === "function") window.invalidateHabitDoneDayIndex();
+        if (window.__habitDoneDayIndex && typeof window.__habitDoneDayIndex.stats === "function") {
+          const t0 = performance.now();
+          let n = 0;
+          /* 索引通过 getHabitDoneRowsForDay 命中；无独立 query API */
+          if (typeof getHabitDoneRowsForDay === "function") {
+            const keys = ["earlyWake", "mauiHabit", "tabata", "coldShower", "weightAndBodyFat", "drinkWater", "dailyAtLeastOnePhoto", "fiveSecondRule"];
+            for (let i = 0; i < 40; i++) {
+              getHabitDoneRowsForDay(keys[i % keys.length], "2099-01-01");
+              n++;
+            }
+          }
+          const sampleQueryMs = Math.round(((performance.now() - t0) / Math.max(1, n)) * 1000) / 1000;
+          const st0 = window.__habitDoneDayIndex.stats();
+          out.habit = {
+            stats: st0,
+            sampleQueryMs,
+            queries: n,
+            datedRows: st0.lastBuildRows
+          };
+        }
+      } catch (e) {
+        out.habit = { error: String(e && e.message ? e.message : e) };
+      }
+      try {
+        if (window.__forgeWpCanonKeyCache) {
+          if (typeof window.__forgeWpCanonKeyCache.resetStats === "function") {
+            window.__forgeWpCanonKeyCache.resetStats();
+          }
+          if (typeof window.__forgeWpCanonKeyCache.clear === "function") {
+            window.__forgeWpCanonKeyCache.clear();
+          }
+          const labels = ["深蹲", "卧推", "硬拉", "引体向上", "绕颈", "深蹲", "卧推", "硬拉"];
+          for (let i = 0; i < 2000; i++) {
+            if (typeof forgeWpCanonicalPrimaryTaskKey === "function") {
+              forgeWpCanonicalPrimaryTaskKey(labels[i % labels.length]);
+            }
+          }
+          const st =
+            typeof window.__forgeWpCanonKeyCache.stats === "function"
+              ? window.__forgeWpCanonKeyCache.stats()
+              : null;
+          const hits = (st && st.hits) || 0;
+          const misses = (st && st.misses) || 0;
+          const total = hits + misses;
+          out.forge = {
+            stats: st,
+            hitRatePct: total ? Math.round((hits / total) * 100000) / 1000 : null
+          };
+        }
+      } catch (e2) {
+        out.forge = { error: String(e2 && e2.message ? e2.message : e2) };
+      }
+      return out;
+    });
+    report.measured.habit = habitForge.habit;
+    report.measured.forge = habitForge.forge;
+    report.measured.habitProbeKeys = CURRENT_HABIT_PROBE_KEYS.slice();
+
 
     /* ---- 场景 C：烟花（显式 kind，避免随机；测缓存/重放网络） ---- */
     const scenarioC = await withTimeout(
@@ -508,7 +603,7 @@ async function main() {
             .getEntriesByType("resource")
             .slice(netBefore)
             .filter((e) => /fx-power|fx-warning|\.webp/i.test(String(e.name || "")));
-          const bytes = net.reduce((s, e) => s + (e.transferSize || e.encodedBodySize || 0), 0);
+          const bytes = net.reduce((s, e) => s + (Number(e.transferSize) > 0 ? Number(e.transferSize) : 0), 0);
           const bust = net.some((e) => /\?t=/.test(String(e.name || "")));
           try {
             if (typeof clearDoneVictoryFx === "function") clearDoneVictoryFx();
@@ -605,6 +700,101 @@ async function main() {
     );
     report.measured.scenarioD = scenarioD;
 
+    report.measured.interaction = await page.evaluate(async () => {
+      const out = { kind: "viewport-simulation" };
+      const t0 = performance.now();
+      try {
+        if (typeof setActiveHabitDesktopCategory === "function") setActiveHabitDesktopCategory("health");
+      } catch (_c) {}
+      const btn = document.querySelector('[data-habit-key="mauiHabit"] .habit-en-check-btn');
+      if (!btn) {
+        out.habitClick = { skipped: true, reason: "button-missing" };
+      } else {
+        const c0 = performance.now();
+        try {
+          btn.click();
+          out.habitClick = { ms: Math.round(performance.now() - c0) };
+        } catch (clickErr) {
+          out.habitClick = { skipped: true, reason: String(clickErr && clickErr.message ? clickErr.message : clickErr) };
+        }
+      }
+      out.switchMs = Math.round(performance.now() - t0);
+      const scroller = document.scrollingElement || document.documentElement;
+      const s0 = performance.now();
+      let frames = 0;
+      let dropped = 0;
+      let last = s0;
+      await new Promise((resolve) => {
+        function tick(t) {
+          frames += 1;
+          if (t - last > 32) dropped += 1;
+          last = t;
+          scroller.scrollTop = (scroller.scrollTop + 80) % 2000;
+          if (t - s0 < 1200) requestAnimationFrame(tick);
+          else resolve();
+        }
+        requestAnimationFrame(tick);
+      });
+      out.scroll = {
+        frames,
+        droppedFrames: dropped,
+        ms: Math.round(performance.now() - s0),
+        note: "viewport simulation, not a physical device"
+      };
+      return out;
+    });
+
+    const viewportSamples = [];
+    const ports =
+      CHECK_MODE === "monthly" || CHECK_MODE === "full"
+        ? SIMULATED_VIEWPORTS
+        : SIMULATED_VIEWPORTS.filter((v) => v.id === "desktop-wide" || v.id === "phone");
+    for (let i = 0; i < ports.length; i++) {
+      const vp = ports[i];
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      const sample = await page.evaluate(async (meta) => {
+        const start = performance.now();
+        let frames = 0;
+        let dropped = 0;
+        let last = start;
+        await new Promise((resolve) => {
+          function tick(t) {
+            frames += 1;
+            if (t - last > 32) dropped += 1;
+            last = t;
+            if (t - start < 800) requestAnimationFrame(tick);
+            else resolve();
+          }
+          requestAnimationFrame(tick);
+        });
+        return {
+          id: meta.id,
+          width: meta.width,
+          height: meta.height,
+          kind: meta.kind,
+          fps: Math.round((frames / ((performance.now() - start) / 1000)) * 10) / 10,
+          droppedFrames: dropped
+        };
+      }, vp);
+      viewportSamples.push(sample);
+    }
+    report.measured.viewports = viewportSamples;
+    report.measured.serviceWorker = await page.evaluate(async () => {
+      let hasRegistration = false;
+      try {
+        if (navigator.serviceWorker) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          hasRegistration = !!reg;
+        }
+      } catch (_e) {}
+      return {
+        controlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+        hasRegistration,
+        cacheName: window.__APP_CACHE_NAME_FOR_BADGE || null,
+        note: "service worker on the loaded origin; not a cross-device sync test"
+      };
+    });
+
     /* 内存快照 */
     report.measured.memory = await page.evaluate(() => {
       const m = performance.memory;
@@ -657,8 +847,9 @@ async function main() {
             out.ok = false;
             out.notes.push("state missing");
           } else {
-            out.notes.push(`doneLen=${Array.isArray(state.done) ? state.done.length : "?"}`);
-            out.notes.push(`hasSyncTombstones=${!!state.syncTombstones}`);
+            out.notes.push(Array.isArray(state.done) ? "done-array-present" : "done-array-missing");
+            out.notes.push(state.syncTombstones ? "tombstones-present" : "tombstones-absent");
+            out.notes.push(window.__PERF_CI_ISOLATED === true ? "isolated" : "not-isolated");
           }
           if (typeof saveState !== "function") {
             out.ok = false;
@@ -677,6 +868,25 @@ async function main() {
       };
     }
 
+    report.measured.safety = {
+      isolated: ISOLATED,
+      blockedCount: safety.blocked.length,
+      blockedCloudCount: safety.blocked.filter((x) => x.cloud).length,
+      cloudWritesCompleted: safety.cloudWritesCompleted,
+      blockedHosts: Array.from(new Set(safety.blocked.map((x) => x.host).filter(Boolean))).slice(0, 8),
+      blockedPaths: safety.blocked.slice(0, 8).map((x) => x.method + " " + x.path),
+      productionUnlock: ALLOW_PRODUCTION_UNLOCK,
+      seeded: !!(report.measured.synthetic && report.measured.synthetic.seeded),
+      saveBurstRan: !(report.measured.scenarioB && report.measured.scenarioB.skipped)
+    };
+    if (
+      ISOLATED &&
+      (!report.measured.safety.seeded ||
+        !report.measured.safety.saveBurstRan ||
+        report.measured.safety.cloudWritesCompleted !== 0)
+    ) {
+      throw new Error("isolation proof failed: seed, save burst, or cloud write guard did not hold");
+    }
     await browser.close();
     browser = null;
   } catch (err) {
