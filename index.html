@@ -123470,7 +123470,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261212b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261212d";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -144511,6 +144511,8 @@
     let aliyunForgeRealFlushing = false;
     let aliyunForgeRealLastReport = null;
     let aliyunForgeRealSuppressPush = false;
+    /** 本次会话已确认在云端信封里的今日 Forge 行，避免无变化拉取反复解析 */
+    let aliyunForgeRealUploadConfirmed = Object.create(null);
     /** 最近一次 settings 合并差分：dream-only 时跳过壶铃/日周最低重渲 */
     let aliyunForgeRealLastSettingsApply = {
       dreamChanged: false,
@@ -144867,7 +144869,12 @@
         const prevTs = aliyunForgeRealItemTs(prevItem);
         const prevTomb = env.tombstones && env.tombstones[id];
         const prevTombTs = aliyunForgeRealItemTs(prevTomb);
-        if (ts < prevTs || ts < prevTombTs) return env;
+        if (ts < prevTs) return env;
+        /*
+         * 墓碑比本机戳只旧一点点时不删：设备时钟可能有偏差。
+         * 明确的更新若比墓碑新超过 FORGE_OUTBOX_TOMB_SKEW_MS，仍按原规则恢复。
+         */
+        if (prevTomb && ts < prevTombTs + FORGE_OUTBOX_TOMB_SKEW_MS) return env;
         if (env.tombstones) delete env.tombstones[id];
         if (!env.items) env.items = {};
         env.items[id] = item;
@@ -144940,7 +144947,8 @@
     }
 
     function scheduleAliyunForgeRealSync(reason, mutation) {
-      if (!isAliyunForgeRealSyncEnabled() || aliyunForgeRealSuppressPush) return;
+      /* 拉取合并期间只延后 flush，不能丢掉打卡。丢掉后本机 Done 有行，云端永远没有。 */
+      if (!isAliyunForgeRealSyncEnabled()) return;
       if (!mutation || !mutation.id) {
         aliyunForgeRealAppendLog("schedule skip: missing id reason=" + (reason || ""));
         return;
@@ -144989,20 +144997,464 @@
           );
           console.warn("[aliyun-forge-real] flush", err);
         });
-      }, 80);
+      }, aliyunForgeRealSuppressPush ? 200 : 80);
+    }
+
+    function aliyunForgeRealTodayKey() {
+      try {
+        if (typeof formatDateInputValue === "function") return formatDateInputValue(new Date());
+      } catch (_today) {}
+      return "";
+    }
+
+    function aliyunForgeRealItemDateKey(item) {
+      if (!item || typeof item !== "object") return "";
+      const meta = item.forgeBodyMeta || item.forgeMindMeta;
+      if (meta && meta.dateKey) return String(meta.dateKey);
+      return "";
+    }
+
+    function aliyunForgeRealQueueHasId(id) {
+      const sid = String(id || "");
+      for (let i = 0; i < aliyunForgeRealQueue.length; i++) {
+        const q = aliyunForgeRealQueue[i];
+        if (q && q.mutation && String(q.mutation.id || "") === sid) return true;
+      }
+      return false;
+    }
+
+    /**
+     * Forge 待上传出箱。打卡与出箱在同一次同步落盘里写完：出箱用 localStorage 同步写，
+     * 放在 saveState 之前，避免 Done 已进 IndexedDB、待上传却还只在内存里时被关掉。
+     * 不进云端信封。恢复不看 dateKey === today。只有本批 POST 里同一 id、同一版本被接受，
+     * 或墓碑/更新的冲突已经按规则处理完，才删出箱。旧版本的成功确认不会清掉同一 id 的更新版本。
+     */
+    const FORGE_UPLOAD_OUTBOX_LS_KEY = "todo-app-forge-upload-outbox-v1";
+    const FORGE_OUTBOX_LEGACY_LS_FLAG = "todo-app-forge-outbox-legacy-20261212-v1";
+    const FORGE_OUTBOX_LEGACY_DATE = "2026-12-12";
+    const FORGE_OUTBOX_TOMB_SKEW_MS = 120000;
+    const FORGE_OUTBOX_CAP = 80;
+    let forgeOutboxMemory = null;
+    let forgeOutboxLocalReady = false;
+
+    function forgeOutboxRead() {
+      if (Array.isArray(forgeOutboxMemory)) return forgeOutboxMemory;
+      let parsed = [];
+      try {
+        const raw = localStorage.getItem(FORGE_UPLOAD_OUTBOX_LS_KEY);
+        if (raw) {
+          const data = JSON.parse(raw);
+          if (Array.isArray(data)) parsed = data;
+        }
+      } catch (_rd) {
+        parsed = [];
+      }
+      const clean = [];
+      for (let i = 0; i < parsed.length; i++) {
+        const e = parsed[i];
+        if (!e || e.id == null || (e.op !== "upsert" && e.op !== "tombstone")) continue;
+        clean.push({
+          id: String(e.id),
+          op: e.op,
+          versionTs: Number(e.versionTs) || 0,
+          enqueuedAt: Number(e.enqueuedAt) || 0,
+          reason: String(e.reason || ""),
+          explicit: e.explicit !== false
+        });
+      }
+      forgeOutboxMemory = clean;
+      return forgeOutboxMemory;
+    }
+
+    function forgeOutboxWrite(list) {
+      const arr = Array.isArray(list) ? list : [];
+      if (arr.length > FORGE_OUTBOX_CAP) {
+        arr.sort(function (a, b) {
+          return (Number(b.enqueuedAt) || 0) - (Number(a.enqueuedAt) || 0);
+        });
+        arr.length = FORGE_OUTBOX_CAP;
+        try {
+          console.warn("[aliyun-forge-real] outbox cap " + FORGE_OUTBOX_CAP);
+        } catch (_cap) {}
+      }
+      forgeOutboxMemory = arr;
+      try {
+        localStorage.setItem(FORGE_UPLOAD_OUTBOX_LS_KEY, JSON.stringify(arr));
+      } catch (_wr) {
+        try {
+          console.warn("[aliyun-forge-real] outbox persist failed");
+        } catch (_c) {}
+      }
+    }
+
+    function forgeOutboxRemember(entry) {
+      if (!entry || entry.id == null) return false;
+      const op = entry.op === "tombstone" ? "tombstone" : "upsert";
+      const id = String(entry.id);
+      if (!id) return false;
+      const versionTs = Number(entry.versionTs) || 0;
+      const list = forgeOutboxRead();
+      let idx = -1;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] && String(list[i].id) === id) {
+          idx = i;
+          break;
+        }
+      }
+      const next = {
+        id: id,
+        op: op,
+        versionTs: versionTs,
+        enqueuedAt: Date.now(),
+        reason: String(entry.reason || op),
+        explicit: entry.explicit !== false
+      };
+      if (idx >= 0) {
+        const prev = list[idx];
+        const prevTs = Number(prev.versionTs) || 0;
+        if (versionTs < prevTs) return false;
+        /* 自动补传不能把用户刚记下的明确操作降级成可丢弃的自愈项 */
+        if (!next.explicit && prev.explicit) return false;
+        if (versionTs === prevTs && prev.op === "tombstone" && op === "upsert") return false;
+        list[idx] = next;
+      } else {
+        list.push(next);
+      }
+      forgeOutboxWrite(list);
+      return true;
+    }
+
+    function forgeOutboxSnapshot() {
+      const list = forgeOutboxRead();
+      const snap = Object.create(null);
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        snap[e.id] = { op: e.op, versionTs: Number(e.versionTs) || 0 };
+      }
+      return snap;
+    }
+
+    /**
+     * POST 已成功时，只确认快照里的那一版。飞行期间出箱版本变了就留下。
+     * 墓碑仍在、或云端行更新，视为冲突已处理，不再重试复活。
+     */
+    function forgeOutboxAckAfterPost(env, snap) {
+      if (!snap) return;
+      const list = forgeOutboxRead();
+      const keep = [];
+      const items = (env && env.items) || {};
+      const tombs = (env && env.tombstones) || {};
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        const posted = snap[entry.id];
+        if (
+          !posted ||
+          posted.op !== entry.op ||
+          Number(posted.versionTs) !== (Number(entry.versionTs) || 0)
+        ) {
+          keep.push(entry);
+          continue;
+        }
+        if (entry.op === "upsert") {
+          const remote = items[entry.id];
+          if (
+            remote &&
+            isAliyunForgeRealItem(remote) &&
+            aliyunForgeRealItemTs(remote) >= (Number(entry.versionTs) || 0)
+          ) {
+            continue;
+          }
+          if (tombs[entry.id]) continue;
+          keep.push(entry);
+          continue;
+        }
+        if (entry.op === "tombstone") {
+          const tomb = tombs[entry.id];
+          if (tomb && aliyunForgeRealItemTs(tomb) >= (Number(entry.versionTs) || 0)) continue;
+          const remote = items[entry.id];
+          if (remote && aliyunForgeRealItemTs(remote) > (Number(entry.versionTs) || 0)) continue;
+          keep.push(entry);
+        }
+      }
+      forgeOutboxWrite(keep);
+    }
+
+    function forgeOutboxIndexLocalItems(entries) {
+      const found = Object.create(null);
+      const need = Object.create(null);
+      let n = 0;
+      const list = entries || [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].op === "upsert") {
+          need[list[i].id] = true;
+          n += 1;
+        }
+      }
+      if (!n || typeof state === "undefined" || !state || !Array.isArray(state.done)) return found;
+      let left = n;
+      for (let i = 0; i < state.done.length && left > 0; i++) {
+        const it = state.done[i];
+        if (!it || it.id == null) continue;
+        const id = String(it.id);
+        if (need[id] && !found[id]) {
+          found[id] = it;
+          left -= 1;
+        }
+      }
+      return found;
+    }
+
+    /** 本机 Done 已加载且确实没有这条行时，才丢掉 upsert。空列表不当成「行已不存在」。 */
+    function forgeOutboxDropOrphans() {
+      if (!forgeOutboxLocalReady) return;
+      if (typeof state === "undefined" || !state || !Array.isArray(state.done) || state.done.length === 0) return;
+      const list = forgeOutboxRead();
+      if (!list.length) return;
+      const local = forgeOutboxIndexLocalItems(list);
+      const keep = [];
+      let changed = false;
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (entry.op === "upsert" && !local[entry.id]) {
+          changed = true;
+          continue;
+        }
+        keep.push(entry);
+      }
+      if (changed) forgeOutboxWrite(keep);
+    }
+
+    function forgeOutboxHasActionable() {
+      const list = forgeOutboxRead();
+      if (!list.length) return false;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].op === "tombstone") return true;
+      }
+      if (typeof state === "undefined" || !state || !Array.isArray(state.done) || !state.done.length) return false;
+      const local = forgeOutboxIndexLocalItems(list);
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].op === "upsert" && local[list[i].id]) return true;
+      }
+      return false;
+    }
+
+    function forgeOutboxEnqueueMutation(reason, mutation) {
+      if (!isAliyunForgeRealSyncEnabled() || isPerfCiNetworkIsolated()) return;
+      if (!mutation || !mutation.id) return;
+      if (aliyunForgeRealQueueHasId(mutation.id)) return;
+      aliyunForgeRealQueue.push({
+        reason: reason || "outbox",
+        mutation: mutation,
+        queuedAt: Date.now()
+      });
+    }
+
+    function forgeOutboxKickFlush() {
+      if (isPerfCiNetworkIsolated() || !isAliyunForgeRealSyncEnabled()) return;
+      if (aliyunForgeRealFlushing || aliyunForgeRealFlushTimer) return;
+      aliyunForgeRealFlushTimer = setTimeout(function () {
+        aliyunForgeRealFlushTimer = null;
+        Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
+      }, 200);
+    }
+
+    /**
+     * 重启后把明确的 upsert/tombstone 放回内存队列。
+     * 自动补传不进队列，避免走 applyMutation 时按时间戳删掉云端墓碑。
+     */
+    function forgeOutboxRehydrate(reason, fromFlush) {
+      if (!forgeOutboxLocalReady) return 0;
+      if (!isAliyunForgeRealSyncEnabled() || isPerfCiNetworkIsolated()) return 0;
+      forgeOutboxDropOrphans();
+      const list = forgeOutboxRead();
+      const local = forgeOutboxIndexLocalItems(list);
+      let n = 0;
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (entry.op === "tombstone") {
+          if (!aliyunForgeRealQueueHasId(entry.id)) {
+            forgeOutboxEnqueueMutation(entry.reason || reason || "outbox", {
+              op: "tombstone",
+              id: entry.id,
+              deletedAt: Number(entry.versionTs) || Date.now(),
+              reason: entry.reason || "delete"
+            });
+            n += 1;
+          }
+          continue;
+        }
+        if (!entry.explicit) continue;
+        const item = local[entry.id];
+        if (!item || aliyunForgeRealQueueHasId(entry.id)) continue;
+        const cloned = aliyunForgeRealCloneItemForCloud(item);
+        if (!cloned) continue;
+        const ts = Math.max(aliyunForgeRealItemTs(cloned), Number(entry.versionTs) || 0);
+        cloned.updatedAt = ts || Date.now();
+        forgeOutboxEnqueueMutation(entry.reason || reason || "outbox", {
+          op: "upsert",
+          id: cloned.id,
+          item: cloned
+        });
+        n += 1;
+      }
+      if (!fromFlush && (n > 0 || forgeOutboxHasActionable())) forgeOutboxKickFlush();
+      return n;
+    }
+
+    /**
+     * 把出箱里尚未进本批队列的操作并进即将上传的信封。不额外发请求。
+     * 非明确补传：只要已有墓碑就跳过，绝不 delete tombstones。
+     * 明确操作仍走 applyMutation（含时钟偏差余量）。
+     */
+    function forgeOutboxApplyPendingToEnvelope(env, batch) {
+      if (!env || isPerfCiNetworkIsolated()) return 0;
+      const list = forgeOutboxRead();
+      if (!list.length) return 0;
+      if (!env.items || typeof env.items !== "object") env.items = {};
+      if (!env.tombstones || typeof env.tombstones !== "object") env.tombstones = {};
+      const inBatch = Object.create(null);
+      const batchList = batch || [];
+      for (let b = 0; b < batchList.length; b++) {
+        const mut = batchList[b] && batchList[b].mutation;
+        if (mut && mut.id != null) inBatch[String(mut.id)] = true;
+      }
+      const local = forgeOutboxIndexLocalItems(list);
+      let n = 0;
+      for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (inBatch[entry.id]) continue;
+        if (entry.op === "tombstone") {
+          aliyunForgeRealApplyMutationToEnvelope(env, {
+            op: "tombstone",
+            id: entry.id,
+            deletedAt: Number(entry.versionTs) || Date.now(),
+            reason: entry.reason || "delete"
+          });
+          n += 1;
+          continue;
+        }
+        const item = local[entry.id];
+        if (!item) continue;
+        const cloned = aliyunForgeRealCloneItemForCloud(item);
+        if (!cloned) continue;
+        const localTs = Math.max(aliyunForgeRealItemTs(cloned), Number(entry.versionTs) || 0);
+        cloned.updatedAt = localTs || Date.now();
+        cloned.deleted = false;
+        if (!entry.explicit) {
+          if (env.tombstones[entry.id]) continue;
+          const remoteTs = aliyunForgeRealItemTs(env.items[entry.id]);
+          if (env.items[entry.id] && remoteTs >= localTs) continue;
+          env.items[entry.id] = cloned;
+          n += 1;
+          continue;
+        }
+        const beforeTs = aliyunForgeRealItemTs(env.items[entry.id]);
+        const hadTomb = !!env.tombstones[entry.id];
+        aliyunForgeRealApplyMutationToEnvelope(env, { op: "upsert", id: entry.id, item: cloned });
+        const afterTs = aliyunForgeRealItemTs(env.items[entry.id]);
+        if (afterTs > beforeTs || (hadTomb && !env.tombstones[entry.id])) n += 1;
+      }
+      if (n) aliyunForgeRealAppendLog("outbox apply n=" + n);
+      return n;
+    }
+
+    /**
+     * 一次性补 2026-12-12 的本机 Forge 行。日期写死，不跟「今天」滑动。
+     * 已有墓碑、或云端已有不旧于本机的行，都不补。扫完写标记，之后不再扫 Done。
+     */
+    function forgeOutboxLegacyAlreadyDone() {
+      try {
+        return localStorage.getItem(FORGE_OUTBOX_LEGACY_LS_FLAG) === "1";
+      } catch (_flag) {
+        return false;
+      }
+    }
+
+    function forgeOutboxMigrateLegacy20261212(env) {
+      if (isPerfCiNetworkIsolated() || !isAliyunForgeRealSyncEnabled()) return 0;
+      if (forgeOutboxLegacyAlreadyDone()) return 0;
+      if (!env || typeof state === "undefined" || !state || !Array.isArray(state.done) || state.done.length === 0) {
+        return 0;
+      }
+      const remoteItems = env.items || {};
+      const remoteTombs = env.tombstones || {};
+      let n = 0;
+      for (let i = 0; i < state.done.length; i++) {
+        const item = state.done[i];
+        if (!isAliyunForgeRealItem(item)) continue;
+        if (aliyunForgeRealItemDateKey(item) !== FORGE_OUTBOX_LEGACY_DATE) continue;
+        const id = item.id != null ? String(item.id) : "";
+        if (!id || remoteTombs[id]) continue;
+        const localTs = aliyunForgeRealItemTs(item);
+        const remote = remoteItems[id];
+        if (remote && isAliyunForgeRealItem(remote) && aliyunForgeRealItemTs(remote) >= localTs) continue;
+        const added = forgeOutboxRemember({
+          id: id,
+          op: "upsert",
+          versionTs: localTs,
+          reason: "legacy-20261212",
+          explicit: false
+        });
+        if (!added) continue;
+        n += 1;
+        if (n >= FORGE_OUTBOX_CAP) break;
+      }
+      if (n < FORGE_OUTBOX_CAP) {
+        try {
+          localStorage.setItem(FORGE_OUTBOX_LEGACY_LS_FLAG, "1");
+        } catch (_setFlag) {}
+      }
+      if (n) {
+        aliyunForgeRealAppendLog("legacy 2026-12-12 queued=" + n);
+        forgeOutboxKickFlush();
+      }
+      return n;
+    }
+
+    /** 兼容旧调用名：不再按「今天」扫 Done，只把出箱并进当前信封。 */
+    function aliyunForgeRealAbsorbLocalTodayIntoEnvelope(env, batch) {
+      return forgeOutboxApplyPendingToEnvelope(env, batch);
+    }
+
+    function aliyunForgeRealHealLocalOnlyItemsAfterPull(env) {
+      return forgeOutboxMigrateLegacy20261212(env);
+    }
+
+    function aliyunForgeRealHealFromPayloadIfNeeded(payloadRaw) {
+      if (isPerfCiNetworkIsolated() || !isAliyunForgeRealSyncEnabled()) return 0;
+      if (forgeOutboxLegacyAlreadyDone()) return 0;
+      if (typeof state === "undefined" || !state || !Array.isArray(state.done) || !state.done.length) return 0;
+      let env;
+      try {
+        env = aliyunForgeRealParseEnvelope(payloadRaw);
+      } catch (_parse) {
+        return 0;
+      }
+      return forgeOutboxMigrateLegacy20261212(env);
     }
 
     function notifyAliyunForgeRealUpsert(reason, item) {
-      if (!isAliyunForgeRealSyncEnabled() || aliyunForgeRealSuppressPush) return;
+      if (!isAliyunForgeRealSyncEnabled()) return;
       const cloned = aliyunForgeRealCloneItemForCloud(item);
       if (!cloned) return;
-      if (!cloned.updatedAt) cloned.updatedAt = Date.now();
+      delete aliyunForgeRealUploadConfirmed[cloned.id];
+      if (!cloned.updatedAt) cloned.updatedAt = aliyunForgeRealItemTs(cloned) || Date.now();
+      const auto = reason === "legacy-20261212" || reason === "heal-onlyLocal";
+      try {
+        forgeOutboxRemember({
+          id: cloned.id,
+          op: "upsert",
+          versionTs: aliyunForgeRealItemTs(cloned),
+          reason: reason || "upsert",
+          explicit: !auto
+        });
+      } catch (_outboxUp) {}
       scheduleAliyunForgeRealSync(reason, { op: "upsert", id: cloned.id, item: cloned });
     }
 
     /** 壶铃重量 / 囚徒阶梯 / 日周最低标准变更后推 settings 切片 */
     function notifyAliyunForgeRealSettingsAfterLocalChange(reason) {
-      if (!isAliyunForgeRealSyncEnabled() || aliyunForgeRealSuppressPush) return;
+      if (!isAliyunForgeRealSyncEnabled()) return;
       const settings = aliyunForgeRealCloneSettingsForCloud();
       scheduleAliyunForgeRealSync(reason || "settings", {
         op: "settings",
@@ -145012,11 +145464,20 @@
     }
 
     function notifyAliyunForgeRealTombstone(reason, id, itemOpt) {
-      if (!isAliyunForgeRealSyncEnabled() || aliyunForgeRealSuppressPush) return;
+      if (!isAliyunForgeRealSyncEnabled()) return;
       const sid = id != null ? String(id) : "";
       if (!sid) return;
       if (itemOpt && !isAliyunForgeRealItem(itemOpt) && !itemOpt.deleted) return;
       const deletedAt = Math.max(aliyunForgeRealItemTs(itemOpt), Date.now());
+      try {
+        forgeOutboxRemember({
+          id: sid,
+          op: "tombstone",
+          versionTs: deletedAt,
+          reason: reason || "delete",
+          explicit: true
+        });
+      } catch (_outboxTomb) {}
       scheduleAliyunForgeRealSync(reason, {
         op: "tombstone",
         id: sid,
@@ -145027,9 +145488,28 @@
 
     async function flushAliyunForgeRealQueue() {
       if (aliyunForgeRealFlushing) return;
-      if (!aliyunForgeRealQueue.length) return;
-      if (!isAliyunForgeRealSyncEnabled() || aliyunForgeRealSuppressPush) {
+      if (!isAliyunForgeRealSyncEnabled()) {
         aliyunForgeRealQueue = [];
+        return;
+      }
+      try {
+        forgeOutboxRehydrate("rehydrate", true);
+      } catch (_rehyd) {}
+      const forgeOutboxWaiting = forgeOutboxHasActionable();
+      if (!aliyunForgeRealQueue.length && !forgeOutboxWaiting) return;
+      if (aliyunForgeRealSuppressPush) {
+        if (!aliyunForgeRealFlushTimer) {
+          aliyunForgeRealFlushTimer = setTimeout(function () {
+            aliyunForgeRealFlushTimer = null;
+            Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
+          }, 200);
+        }
+        aliyunForgeRealAppendLog(
+          "flush defer: suppress queueLen=" +
+            aliyunForgeRealQueue.length +
+            " outbox=" +
+            (forgeOutboxWaiting ? 1 : 0)
+        );
         return;
       }
       if (
@@ -145052,6 +145532,7 @@
       );
       const lt = aliyunForgeRealStartLtObserver();
       const tAll = Date.now();
+      let forgeOutboxAckSnap = null;
       let networkWaitMs = 0;
       let uploadMs = 0;
       let downloadMs = 0;
@@ -145121,6 +145602,10 @@
         for (let i = 0; i < batch.length; i++) {
           aliyunForgeRealApplyMutationToEnvelope(env, batch[i].mutation);
         }
+        try {
+          forgeOutboxMigrateLegacy20261212(env);
+        } catch (_legacy) {}
+        aliyunForgeRealAbsorbLocalTodayIntoEnvelope(env, batch);
         env.roomId = String(cloudSyncRoomId || env.roomId || "");
         env.envelopeUpdatedAt = Date.now();
         mergeMs = Date.now() - tMerge0;
@@ -145136,6 +145621,7 @@
         }
         payloadKB = Math.round((bodyJson.length / 1024) * 10) / 10;
 
+        forgeOutboxAckSnap = forgeOutboxSnapshot();
         const tUp0 = Date.now();
         const putRes = await aliyunExpFetchJson("POST", base + "/smoke", JSON.parse(bodyJson));
         uploadMs = Date.now() - tUp0;
@@ -145155,6 +145641,9 @@
           );
         }
         ok = true;
+        try {
+          forgeOutboxAckAfterPost(env, forgeOutboxAckSnap);
+        } catch (_ack) {}
         try {
           if (typeof aliyunDomainsMetaBumpDomain === "function") {
             await aliyunDomainsMetaBumpDomain("forge");
@@ -145193,17 +145682,19 @@
           mainThreadWorkMs: Math.max(0, Date.now() - tAll - networkWaitMs),
           error: errMsg || undefined
         });
-        if (aliyunForgeRealQueue.length) {
-          if (requeuedAfterFail) {
+        if (requeuedAfterFail) {
+          if (aliyunForgeRealQueue.length || forgeOutboxHasActionable()) {
             /* 失败后延迟再刷，避免 GET/POST 持续失败时紧循环打穿网络/主线程 */
             if (aliyunForgeRealFlushTimer) clearTimeout(aliyunForgeRealFlushTimer);
             aliyunForgeRealFlushTimer = setTimeout(function () {
               aliyunForgeRealFlushTimer = null;
               Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
             }, 1500);
-          } else {
-            Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
           }
+        } else if (aliyunForgeRealQueue.length) {
+          Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
+        } else if (forgeOutboxHasActionable()) {
+          forgeOutboxKickFlush();
         }
       }
     }
@@ -145265,6 +145756,9 @@
           ok = true;
           logSyncNoDataChangeSkipRender("forge");
           aliyunForgeRealAppendLog("拉取无变化，跳过 merge/render");
+          try {
+            aliyunForgeRealHealFromPayloadIfNeeded(payloadRaw);
+          } catch (_healUnchanged) {}
           return { ok: true, unchanged: true, docId: docId };
         }
         const env = aliyunForgeRealParseEnvelope(payloadRaw);
@@ -145396,6 +145890,9 @@
         } finally {
           aliyunForgeRealSuppressPush = false;
         }
+        try {
+          aliyunForgeRealHealLocalOnlyItemsAfterPull(env);
+        } catch (_healPull) {}
         if (tabataForgeDrops.length && typeof notifyAliyunForgeRealTombstone === "function") {
           for (let di = 0; di < tabataForgeDrops.length; di++) {
             try {
@@ -181179,6 +181676,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       state.done.unshift(newItem);
       maybeQueueDoneCelebrateAfterLocalUnshift(newItem, null);
       try {
+        forgeOutboxRemember({
+          id: newItem.id,
+          op: "upsert",
+          versionTs: aliyunForgeRealItemTs(newItem) || Date.now(),
+          reason: "checkin-body",
+          explicit: true
+        });
+      } catch (_outboxBody) {}
+      try {
         if (typeof flowDiagNoteCheckinLocalWrite === "function") {
           flowDiagNoteCheckinLocalWrite(
             _flowForgeWriteT0,
@@ -181232,6 +181738,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const _flowForgeMindWriteT0 = typeof switchPerfNow === "function" ? switchPerfNow() : Date.now();
       state.done.unshift(newItem);
       maybeQueueDoneCelebrateAfterLocalUnshift(newItem, null);
+      try {
+        forgeOutboxRemember({
+          id: newItem.id,
+          op: "upsert",
+          versionTs: aliyunForgeRealItemTs(newItem) || Date.now(),
+          reason: "checkin-mind",
+          explicit: true
+        });
+      } catch (_outboxMind) {}
       try {
         if (typeof flowDiagNoteCheckinLocalWrite === "function") {
           flowDiagNoteCheckinLocalWrite(
@@ -184102,6 +184617,21 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         saveState({ lists: ["closedList", "done"] });
         refreshClosedListLocalUi();
         return;
+      }
+      if (
+        listName === "done" &&
+        task &&
+        (task.forgeBodyMeta || task.forgeMindMeta)
+      ) {
+        try {
+          forgeOutboxRemember({
+            id: String(task.id),
+            op: "tombstone",
+            versionTs: Math.max(aliyunForgeRealItemTs(task), Date.now()),
+            reason: "delete-from-done",
+            explicit: true
+          });
+        } catch (_outboxDel) {}
       }
       let paintLists = uiPaintSlicesForListName(listName);
       if (paintLists && paintLists.length) {
@@ -238143,6 +238673,10 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           persistStateToLocalStorage();
         } catch (_bootRepairErr) {}
       }
+      try {
+        forgeOutboxLocalReady = true;
+        if (typeof forgeOutboxRehydrate === "function") forgeOutboxRehydrate("boot", false);
+      } catch (_forgeOutboxBoot) {}
       /*
        * 庆祝 boot 屏障不在此处放开：等阿里云首拉结算（markAliyunSyncPrimaryInitialPullSettled）。
        * 主路径关闭 / 超时 / boot-error 也会走该入口；避免 hydrate 后延迟同步再炸历史烟花。
