@@ -36,6 +36,25 @@ export function resourceNetworkBytes(entry) {
   return n;
 }
 
+export function median(values) {
+  const nums = (values || []).filter((n) => typeof n === "number" && !Number.isNaN(n)).slice().sort((a, b) => a - b);
+  if (!nums.length) return null;
+  const mid = Math.floor(nums.length / 2);
+  if (nums.length % 2) return nums[mid];
+  return Math.round(((nums[mid - 1] + nums[mid]) / 2) * 10) / 10;
+}
+
+export function spread(values) {
+  const nums = (values || []).filter((n) => typeof n === "number" && !Number.isNaN(n));
+  if (!nums.length) return null;
+  return {
+    min: Math.min(...nums),
+    max: Math.max(...nums),
+    median: median(nums),
+    n: nums.length
+  };
+}
+
 export function sumNetworkBytes(entries) {
   let sum = 0;
   const list = Array.isArray(entries) ? entries : [];
@@ -137,7 +156,11 @@ export function publicMeasured(measured) {
     "pageWeight",
     "serviceWorker",
     "interaction",
-    "synthetic"
+    "synthetic",
+    "scale",
+    "fireworksNetwork",
+    "fireworksCold",
+    "fireworksAssetBytes"
   ];
   const out = {};
   for (let i = 0; i < allow.length; i++) {

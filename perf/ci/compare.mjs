@@ -39,10 +39,43 @@ export function envDrift(baseline, current) {
   return { drifted: reasons.length > 0, reasons };
 }
 
+function scenarioBPick(measured, field) {
+  const b = (measured && measured.scenarioB) || {};
+  if (b.burst && b.burst[field] != null) return b.burst[field];
+  return b[field];
+}
+
+function scenarioBSpaced(measured, field) {
+  const b = (measured && measured.scenarioB) || {};
+  if (!b.spaced) return null;
+  return b.spaced[field];
+}
+
+/** 基数小于 5 时不计算倍数。0 到 1 的比例没有意义，次数仍由绝对上限约束。 */
 function ratio(current, base) {
-  if (base == null || !(base > 0)) return null;
+  if (base == null || !(Number(base) >= 5)) return null;
   if (current == null || Number.isNaN(Number(current))) return null;
   return Number(current) / Number(base);
+}
+
+export function testedMetricNames(measured) {
+  const names = [];
+  const add = (name, value) => {
+    if (typeof value === "number" && !Number.isNaN(value)) names.push(name);
+  };
+  add("bootToInteractiveMs", measured.boot && measured.boot.toInteractiveMs);
+  add("longTaskMaxMs_A", measured.scenarioA && measured.scenarioA.longTaskMaxMs);
+  add("longTaskMaxMs_B", scenarioBPick(measured, "longTaskMaxMs"));
+  add("stringifyCount_B", scenarioBPick(measured, "stringifyCount"));
+  add("persistCount_B", scenarioBPick(measured, "persistCount"));
+  add("persistCount_spaced", scenarioBSpaced(measured, "persistCount"));
+  add("stringifyMs_B", scenarioBPick(measured, "stringifyMs"));
+  add("persistMs_B", scenarioBPick(measured, "persistMs"));
+  add("fxMountToReadyMs_avg", measured.scenarioC && measured.scenarioC.mountToReadyMsAvg);
+  add("fxRepeatNetBytes", measured.scenarioC && measured.scenarioC.repeatNetBytes);
+  add("aliyunReqCount_A", measured.scenarioA && measured.scenarioA.aliyunReqCount);
+  add("habitIndexQueryMs_sample", measured.habit && measured.habit.sampleQueryMs);
+  return names;
 }
 
 /**
@@ -73,11 +106,12 @@ export function compareToCiBaseline(baseline, measured, env) {
 
   ceil("bootToInteractiveMs", measured.boot && measured.boot.toInteractiveMs);
   ceil("longTaskMaxMs_A", measured.scenarioA && measured.scenarioA.longTaskMaxMs);
-  ceil("longTaskMaxMs_B", measured.scenarioB && measured.scenarioB.longTaskMaxMs);
-  ceil("stringifyCount_B", measured.scenarioB && measured.scenarioB.stringifyCount);
-  ceil("persistCount_B", measured.scenarioB && measured.scenarioB.persistCount);
-  ceil("stringifyMs_B", measured.scenarioB && measured.scenarioB.stringifyMs);
-  ceil("persistMs_B", measured.scenarioB && measured.scenarioB.persistMs);
+  ceil("longTaskMaxMs_B", scenarioBPick(measured, "longTaskMaxMs"));
+  ceil("stringifyCount_B", scenarioBPick(measured, "stringifyCount"));
+  ceil("persistCount_B", scenarioBPick(measured, "persistCount"));
+  ceil("stringifyMs_B", scenarioBPick(measured, "stringifyMs"));
+  ceil("persistMs_B", scenarioBPick(measured, "persistMs"));
+  ceil("persistCount_spaced", scenarioBSpaced(measured, "persistCount"));
   ceil("fxMountToReadyMs_avg", measured.scenarioC && measured.scenarioC.mountToReadyMsAvg);
   ceil("fxRepeatNetBytes", measured.scenarioC && measured.scenarioC.repeatNetBytes);
   ceil("aliyunReqCount_A", measured.scenarioA && measured.scenarioA.aliyunReqCount);
@@ -94,11 +128,12 @@ export function compareToCiBaseline(baseline, measured, env) {
   const proposedMetrics = {
     bootToInteractiveMs: measured.boot && measured.boot.toInteractiveMs,
     longTaskMaxMs_A: measured.scenarioA && measured.scenarioA.longTaskMaxMs,
-    longTaskMaxMs_B: measured.scenarioB && measured.scenarioB.longTaskMaxMs,
-    stringifyCount_B: measured.scenarioB && measured.scenarioB.stringifyCount,
-    persistCount_B: measured.scenarioB && measured.scenarioB.persistCount,
-    stringifyMs_B: measured.scenarioB && measured.scenarioB.stringifyMs,
-    persistMs_B: measured.scenarioB && measured.scenarioB.persistMs,
+    longTaskMaxMs_B: scenarioBPick(measured, "longTaskMaxMs"),
+    stringifyCount_B: scenarioBPick(measured, "stringifyCount"),
+    persistCount_B: scenarioBPick(measured, "persistCount"),
+    stringifyMs_B: scenarioBPick(measured, "stringifyMs"),
+    persistMs_B: scenarioBPick(measured, "persistMs"),
+    persistCount_spaced: scenarioBSpaced(measured, "persistCount"),
     fps_B: measured.scenarioB && measured.scenarioB.fps,
     fxMountToReadyMs_avg: measured.scenarioC && measured.scenarioC.mountToReadyMsAvg,
     fxRepeatNetBytes: measured.scenarioC && measured.scenarioC.repeatNetBytes,
@@ -189,7 +224,7 @@ export function compareToCiBaseline(baseline, measured, env) {
     findings.push({
       kind: "bootstrap",
       severity: "ok",
-      message: "CI 相对基线 metrics 尚未写入；本次仅绝对上限 + 结构检查。请审阅 proposedCiBaseline。"
+      message: "仅通过绝对上限检查，不能证明性能没有退化"
     });
   }
 

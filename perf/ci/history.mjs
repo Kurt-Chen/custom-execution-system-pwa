@@ -28,31 +28,65 @@ export function saveStreakState(stateDir, state) {
  * 根据本次 findings 更新连续警告/退化计数。
  * 同一指标连续 ≥2 次 warning/regression → escalateToRegression。
  */
-export function updateStreakAndEscalate(streakState, findings, escalateAfter = 2) {
+export function shouldSkipScheduledRerun(summaries, mode, nowIso) {
+  const today = beijingDateKey(nowIso);
+  const list = summaries || [];
+  for (let i = 0; i < list.length; i++) {
+    const summary = list[i] || {};
+    if (summary.verdict !== "PASS") continue;
+    if (summary.mode !== mode) continue;
+    if (beijingDateKey(summary.at) !== today) continue;
+    return summary.at;
+  }
+  return null;
+}
+
+export function beijingDateKey(iso) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "";
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(d);
+}
+
+/**
+ * 连续计数按体检模式分开。
+ * 本次没有测到的指标保持原计数，不视为恢复。
+ */
+export function updateStreakAndEscalate(streakState, findings, escalateAfter = 2, options = {}) {
   const metrics = streakState.metrics || (streakState.metrics = {});
+  const mode = options.mode || "shared";
+  const tested = Array.isArray(options.testedMetrics) ? options.testedMetrics : null;
   const touched = new Set();
   const escalated = [];
 
   for (const f of findings || []) {
     if (!f || !f.metric) continue;
     if (f.severity !== "warning" && f.severity !== "regression") continue;
-    touched.add(f.metric);
-    const prev = metrics[f.metric] || { consecutiveBad: 0, lastSeverity: null };
+    const key = mode + ":" + f.metric;
+    touched.add(key);
+    const prev = metrics[key] || { consecutiveBad: 0, lastSeverity: null, mode };
     prev.consecutiveBad = (prev.consecutiveBad || 0) + 1;
     prev.lastSeverity = f.severity;
     prev.lastMessage = f.message || f.kind;
     prev.lastAt = new Date().toISOString();
-    metrics[f.metric] = prev;
+    prev.mode = mode;
+    metrics[key] = prev;
     if (f.severity === "warning" && prev.consecutiveBad >= escalateAfter) {
       f.severity = "regression";
       f.escalatedFromStreak = true;
-      f.message = `${f.message || f.kind}（连续 ${prev.consecutiveBad} 次退化 → 升级预警）`;
-      escalated.push(f.metric);
+      f.message = `${f.message || f.kind}（${mode} 连续 ${prev.consecutiveBad} 次退化 → 升级预警）`;
+      escalated.push(key);
     }
   }
 
-  for (const key of Object.keys(metrics)) {
-    if (!touched.has(key)) {
+  if (tested) {
+    for (let i = 0; i < tested.length; i++) {
+      const key = mode + ":" + tested[i];
+      if (!metrics[key] || touched.has(key)) continue;
       metrics[key].consecutiveBad = 0;
     }
   }
