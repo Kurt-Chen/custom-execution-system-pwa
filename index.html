@@ -162780,18 +162780,23 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     }
 
     /** 仅隔离体检写入合成记录，用来测大体量 stringify。不碰正式云。 */
-    function perfCiSeedSyntheticState() {
+    function perfCiSeedSyntheticState(count) {
       if (!isPerfCiNetworkIsolated()) return { seeded: false };
       if (typeof state === "undefined" || !state) return { seeded: false };
+      const allowed = { 2000: true, 5000: true, 10000: true };
+      const n = allowed[count] ? count : 2000;
+      const habitKeys = ["earlyWake", "mauiHabit", "tabata", "coldShower"];
       const done = [];
-      for (let i = 0; i < 2000; i++) {
+      for (let i = 0; i < n; i++) {
         done.push({
           id: "perf-ci-" + i,
           text: "合成记录 " + (i % 20),
+          notes: "合成备注 " + (i % 5),
           completed: true,
-          completedAt: 1700000000000 + i * 1000,
+          completedAt: 1700000000000 + i * 60000,
+          createdAt: 1700000000000 + i * 60000,
           habitMeta: {
-            key: i % 2 ? "mauiHabit" : "earlyWake",
+            key: habitKeys[i % habitKeys.length],
             date: "2020-03-" + String((i % 28) + 1).padStart(2, "0")
           }
         });
@@ -162803,14 +162808,46 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
       state.done = done;
       state.habitCheckins = habitCheckins;
+      if (!Array.isArray(state.memo)) state.memo = [];
+      state.memo = [];
+      for (let i = 0; i < 24; i++) {
+        state.memo.push({ id: "perf-ci-memo-" + i, text: "合成备忘 " + i });
+      }
+      if (!state.forge || typeof state.forge !== "object") state.forge = {};
+      const sessions = [];
+      const forgeN = n > 200 ? 200 : n;
+      for (let i = 0; i < forgeN; i++) {
+        sessions.push({ id: "perf-ci-forge-" + i, name: "合成训练", reps: 8 + (i % 5) });
+      }
+      state.forge.perfCiProbe = { sessions: sessions };
       if (!state.syncTombstones || typeof state.syncTombstones !== "object") state.syncTombstones = {};
       state.syncTombstones["perf-ci-synthetic"] = 1700000000000;
-      return { seeded: true, doneCount: done.length, checkinDays: 90 };
+      return { seeded: true, doneCount: done.length, checkinDays: 90, memoCount: state.memo.length, forgeSessions: sessions.length };
+    }
+
+    function perfCiTouchSynthetic(n) {
+      if (!isPerfCiNetworkIsolated()) return false;
+      if (!state || !state.forge || !state.forge.perfCiProbe) return false;
+      state.forge.perfCiProbe.tick = n;
+      return true;
+    }
+
+    function perfCiSyntheticIntegrity() {
+      if (!isPerfCiNetworkIsolated()) return { ok: false };
+      const done = state && Array.isArray(state.done) ? state.done : [];
+      let synthetic = 0;
+      for (let i = 0; i < done.length; i++) {
+        if (done[i] && String(done[i].id || "").indexOf("perf-ci-") === 0) synthetic += 1;
+      }
+      const tombstone = !!(state && state.syncTombstones && state.syncTombstones["perf-ci-synthetic"]);
+      return { ok: synthetic > 0 && synthetic === done.length && tombstone, synthetic: synthetic, tombstone: tombstone };
     }
 
     try {
       window.perfCiHoldCoalesceWindow = perfCiHoldCoalesceWindow;
       window.perfCiSeedSyntheticState = perfCiSeedSyntheticState;
+      window.perfCiTouchSynthetic = perfCiTouchSynthetic;
+      window.perfCiSyntheticIntegrity = perfCiSyntheticIntegrity;
     } catch (_perfCiExpose) {}
 
     function scheduleCloudSyncPush() {

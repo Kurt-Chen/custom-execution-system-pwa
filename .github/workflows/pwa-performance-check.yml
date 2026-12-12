@@ -1,7 +1,8 @@
 # PWA 长期性能自动体检（隔离 · GitHub Actions）
 # - 用本次检出的页面在本机静态服务上测，不打开正式房间，不向正式云写数据
 # - 只把指标摘要提交回 main；不部署业务页面
-# - 北京时间每月 1日、16日 08:17，同日 20:17 补跑；16 小时内已有记录则跳过
+# - 北京时间每月 1日、16日 08:17，同日 20:17 补跑
+# - 只有同一北京日、同一模式、且结论为 PASS 才跳过补跑
 # - 1 日为 monthly；16 日为 biweekly
 name: PWA performance check
 
@@ -9,7 +10,7 @@ on:
   schedule:
     # 北京时间无夏令时：UTC+8 → 本地 08:17 = UTC 00:17
     - cron: "17 0 1,16 * *"
-    # 同一天补跑。若 16 小时内已有体检记录则脚本直接跳过，避免打两次。
+    # 同一天补跑。早间失败、退化或基础设施错误都不会挡住这次补跑。
     - cron: "17 12 1,16 * *"
   workflow_dispatch:
     inputs:
@@ -91,7 +92,16 @@ jobs:
 
       - name: Serve the checkout
         working-directory: ${{ github.workspace }}
-        run: python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/perf-ci-http.log 2>&1 &
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 >/tmp/perf-ci-http.log 2>&1 &
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if curl -fsS -o /dev/null http://127.0.0.1:8765/index.html; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "local server did not become ready"
+          exit 1
 
       - name: Run performance healthcheck
         id: run
@@ -132,12 +142,16 @@ jobs:
           key: pwa-perf-streak-v1-${{ github.run_id }}
 
       - name: Commit metrics-only history
+        id: archive
         if: always()
+        continue-on-error: true
         run: node perf/ci/publish-history.mjs
         working-directory: ${{ github.workspace }}
 
       - name: Push metrics-only history
+        id: archive_push
         if: always() && github.ref == 'refs/heads/main'
+        continue-on-error: true
         working-directory: ${{ github.workspace }}
         run: |
           if git status --porcelain -- docs/performance-history | grep -q .; then
@@ -145,6 +159,13 @@ jobs:
             exit 1
           fi
           git push origin HEAD:main
+
+      - name: Report archive failure separately
+        if: always() && (steps.archive.outcome != 'success' || steps.archive_push.outcome == 'failure')
+        run: |
+          echo "报告归档失败。这不是性能测试失败。"
+          echo "archive=${{ steps.archive.outcome }} push=${{ steps.archive_push.outcome }}"
+          exit 1
 
       - name: Notify only on failure / regression / infra
         if: always() && steps.run.outcome != 'success'
@@ -189,6 +210,15 @@ jobs:
               '',
               '_自动创建 · 只检查，不擅自修改 · PASS 时不发通知_'
             ].join('\n');
+            const open = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 30
+            });
+            if ((open.data || []).some((issue) => String(issue.title || '').includes(String(context.runId)))) {
+              return;
+            }
             const labels = isInfra ? ['perf-ci', 'perf-infra'] : ['perf-ci', 'perf-regression'];
             for (const name of labels) {
               try {
@@ -210,4 +240,6 @@ jobs:
 
       - name: Fail job if healthcheck failed
         if: always() && steps.run.outcome != 'success'
-        run: exit 1
+        run: |
+          echo "性能测试失败。与上面的报告归档步骤分开。"
+          exit 1

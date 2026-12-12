@@ -7,24 +7,23 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { chromium } from "playwright";
-import { compareToCiBaseline, fingerprintEnv } from "./compare.mjs";
+import { compareToCiBaseline, fingerprintEnv, testedMetricNames } from "./compare.mjs";
 import {
   loadStreakState,
   saveStreakState,
   updateStreakAndEscalate,
+  shouldSkipScheduledRerun,
   writeHistoryEntry,
   writeDiagnosisMarkdown
 } from "./history.mjs";
-import {
-  CURRENT_HABIT_PROBE_KEYS,
-  SIMULATED_VIEWPORTS,
-  isProductionCloudHost
-} from "./metrics.mjs";
+import { CURRENT_HABIT_PROBE_KEYS, SIMULATED_VIEWPORTS, spread } from "./metrics.mjs";
+import { assertLoopbackTarget, installDefaultDenyWall, summarizeWall } from "./network-wall.mjs";
 import { analyzeHtml } from "./page-weight.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "../..");
-const DEFAULT_URL = "https://kurt-chen.github.io/custom-execution-system-pwa/";
+const DEFAULT_URL = "http://127.0.0.1:8765/";
+const ALLOW_REMOTE_TARGET = process.env.PERF_CI_ALLOW_REMOTE_TARGET === "1";
 const GLOBAL_TIMEOUT_MS = Number(process.env.PERF_CI_GLOBAL_TIMEOUT_MS || 12 * 60 * 1000);
 const NAV_TIMEOUT_MS = 90_000;
 const STEP_TIMEOUT_MS = 120_000;
@@ -33,6 +32,26 @@ const ISOLATED = process.env.PERF_CI_ISOLATED !== "0";
 const ALLOW_PRODUCTION_UNLOCK = process.env.PERF_CI_ALLOW_PRODUCTION_UNLOCK === "1";
 const HISTORY_DIR = process.env.PERF_HISTORY_DIR || path.join(ROOT, "docs/performance-history");
 const STATE_DIR = process.env.PERF_CI_STATE_DIR || path.join(__dirname, ".ci-state");
+
+function recordFxResponse(res, bucket) {
+  if (!/fx-power-fireworks\.webp/i.test(res.url())) return;
+  res
+    .request()
+    .sizes()
+    .then((sz) => {
+      let fromServiceWorker = false;
+      try {
+        fromServiceWorker = res.fromServiceWorker();
+      } catch (_e) {}
+      bucket.push({
+        status: res.status(),
+        fromServiceWorker,
+        responseBodySize: sz ? sz.responseBodySize : null,
+        contentLength: res.headers()["content-length"] || null
+      });
+    })
+    .catch(() => {});
+}
 
 function argUrl() {
   const i = process.argv.indexOf("--url");
@@ -60,50 +79,19 @@ async function withTimeout(promise, ms, label) {
   }
 }
 
-function recentHistoryAt(historyDir, withinMs) {
+function recentPassingRun(historyDir, mode, nowIso) {
   const entries = path.join(historyDir, "entries");
   if (!fs.existsSync(entries)) return null;
-  const now = Date.now();
+  const summaries = [];
   const names = fs.readdirSync(entries);
   for (let i = 0; i < names.length; i++) {
     if (!names[i].endsWith(".json")) continue;
     try {
       const j = JSON.parse(fs.readFileSync(path.join(entries, names[i]), "utf8"));
-      const at = Date.parse(j.summary && j.summary.at);
-      const verdict = j.summary && j.summary.verdict;
-      if (!Number.isFinite(at) || verdict === "SKIPPED_RECENT") continue;
-      if (now - at < withinMs) return j.summary.at;
+      if (j.summary) summaries.push(j.summary);
     } catch (_e) {}
   }
-  return null;
-}
-
-async function installIsolation(context) {
-  const safety = { blocked: [], cloudWritesCompleted: 0 };
-  await context.addInitScript(() => {
-    window.__PERF_CI_ISOLATED = true;
-  });
-  await context.route("**/*", (route) => {
-    const req = route.request();
-    const url = req.url();
-    const method = req.method();
-    const cloud = isProductionCloudHost(url);
-    if (cloud || (method !== "GET" && method !== "HEAD")) {
-      safety.blocked.push({
-        method,
-        cloud,
-        host: (() => {
-          try { return new URL(url).hostname; } catch (_e) { return ""; }
-        })(),
-        path: (() => {
-          try { return new URL(url).pathname.slice(0, 80); } catch (_e) { return ""; }
-        })()
-      });
-      return route.abort();
-    }
-    return route.continue();
-  });
-  return safety;
+  return shouldSkipScheduledRerun(summaries, mode, nowIso);
 }
 
 async function unlock(page) {
@@ -191,15 +179,16 @@ function pageHelpers() {
 }
 
 async function main() {
+  const started = Date.now();
+  const url = argUrl().replace(/\/?$/, "/");
+  assertLoopbackTarget(url, ALLOW_REMOTE_TARGET);
   if (process.env.PERF_CI_SKIP_IF_RECENT === "1") {
-    const previous = recentHistoryAt(HISTORY_DIR, 16 * 60 * 60 * 1000);
+    const previous = recentPassingRun(HISTORY_DIR, CHECK_MODE, new Date().toISOString());
     if (previous) {
-      console.log(JSON.stringify({ verdict: "SKIPPED_RECENT", previous }));
+      console.log(JSON.stringify({ verdict: "SKIPPED_RECENT", previous, mode: CHECK_MODE }));
       process.exit(0);
     }
   }
-  const started = Date.now();
-  const url = argUrl().replace(/\/?$/, "/");
   const baselinePath = path.join(__dirname, "ci-baseline.json");
   const baseline = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
   const reportsDir = path.join(__dirname, "reports");
@@ -222,7 +211,10 @@ async function main() {
       "physical_device",
       "long_run_memory_leak"
     ],
-    note: "隔离体检：不解锁正式房间，不把 saveState 推到正式云。视口为模拟。未测项保持未验证。黄金基准不改写。"
+    absoluteCeilingOnly: !baseline.metrics,
+    note: baseline.metrics
+      ? "隔离体检。视口为模拟。未测项保持未验证。黄金基准不改写。"
+      : "仅通过绝对上限检查，不能证明性能没有退化"
   };
 
   let browser;
@@ -245,10 +237,25 @@ async function main() {
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 1
     });
-    let safety = { blocked: [], cloudWritesCompleted: 0 };
-    if (ISOLATED) safety = await installIsolation(context);
+    if (ISOLATED) {
+      await context.addInitScript(() => {
+        window.__PERF_CI_ISOLATED = true;
+      });
+    }
+    const safety = await installDefaultDenyWall(context);
+    const fxTraffic = [];
     const page = await context.newPage();
+    page.on("response", (res) => {
+      recordFxResponse(res, fxTraffic);
+    });
     page.setDefaultTimeout(STEP_TIMEOUT_MS);
+    let cdp = null;
+    try {
+      cdp = await context.newCDPSession(page);
+      await cdp.send("Performance.enable");
+    } catch (_cdp) {
+      cdp = null;
+    }
     const chromeVer = await browser.version();
 
     const bootT0 = Date.now();
@@ -293,6 +300,22 @@ async function main() {
     await withTimeout(waitAppReady(page), remain(), "warmReady");
     report.measured.boot.warmToInteractiveMs = Date.now() - warmT0;
     report.measured.boot.coldToInteractiveMs = bootMs;
+    try {
+      if (!cdp) throw new Error("cdp-unavailable");
+      const metrics = await cdp.send("Performance.getMetrics");
+      const pick = {};
+      const list = (metrics && metrics.metrics) || [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].name === "ScriptDuration" || list[i].name === "TaskDuration") {
+          const ms = Math.round(Number(list[i].value) * 1000);
+          pick[list[i].name] = ms > 0 ? ms : null;
+        }
+      }
+      report.measured.boot.cdpMs = pick;
+      await cdp.detach();
+    } catch (_cdp) {
+      report.measured.boot.cdpMs = null;
+    }
 
     /* ---- 场景 A：隔离时只观察主线程，不拉正式云 ---- */
     const scenarioA = await withTimeout(
@@ -412,28 +435,65 @@ async function main() {
           performance.memory && performance.memory.usedJSHeapSize
             ? performance.memory.usedJSHeapSize
             : null;
-        /* 未隔离时禁止 saveState，避免写正式房间。 */
-        if (typeof perfCiHoldCoalesceWindow !== "function" || !perfCiHoldCoalesceWindow(true)) {
+        /* 未隔离时禁止 saveState，避免写正式房间。先做 350ms，避免合并窗把防抖留在 2200ms。 */
+        if (typeof perfCiHoldCoalesceWindow !== "function" || !perfCiHoldCoalesceWindow(false)) {
           return { skipped: true, reason: "refused-without-isolation" };
         }
-        /*
-         * 12 次保存间隔 40ms，全部落在 2200ms 合并窗内。
-         * 旧体检每 350ms 保存一次，而普通防抖是 400ms，会拆成约 10 次 persist。
-         */
+        function snap() {
+          const perf = typeof getCloudSyncPerfSnapshot === "function" ? getCloudSyncPerfSnapshot() : {};
+          return {
+            stringifyCount: perf.stringifyCount,
+            stringifyMs: perf.stringifyMs,
+            persistCount: perf.persistCount,
+            persistMs: perf.persistMs,
+            persistCoalesceRescheduleCount: perf.persistCoalesceRescheduleCount,
+            saveStateCount: perf.saveStateCount
+          };
+        }
+        if (typeof resetCloudSyncPerfCounters === "function") resetCloudSyncPerfCounters();
+        /* 350ms 间隔：普通 400ms 防抖。每次改一条合成字段，避免空保存被跳过。 */
         for (let i = 0; i < 12; i++) {
           try {
+            if (typeof perfCiTouchSynthetic === "function") perfCiTouchSynthetic(100 + i);
+            if (typeof saveState === "function") saveState();
+          } catch (_s) {}
+          await sleep(350);
+        }
+        await sleep(500);
+        const spacedBeforeFlush = snap();
+        try {
+          if (typeof flushLocalPersistedState === "function") flushLocalPersistedState("force");
+          await (typeof statePersistQueue !== "undefined" ? statePersistQueue : Promise.resolve());
+        } catch (_f2) {}
+        const spaced = snap();
+        spaced.persistBeforeForceFlush = spacedBeforeFlush.persistCount;
+        spaced.forceFlushAdded = (spaced.persistCount || 0) - (spacedBeforeFlush.persistCount || 0);
+        if (typeof resetCloudSyncPerfCounters === "function") resetCloudSyncPerfCounters();
+        if (!perfCiHoldCoalesceWindow(true)) {
+          return { skipped: true, reason: "refused-without-isolation" };
+        }
+        /* 40ms 突发：12 次都落在 2200ms 合并窗内。 */
+        for (let i = 0; i < 12; i++) {
+          try {
+            if (typeof perfCiTouchSynthetic === "function") perfCiTouchSynthetic(i);
             if (typeof saveState === "function") saveState();
           } catch (_s) {}
           await sleep(40);
         }
         await sleep(2400);
+        const burstBeforeFlush = snap();
         try {
           if (typeof flushLocalPersistedState === "function") flushLocalPersistedState("force");
           await (typeof statePersistQueue !== "undefined" ? statePersistQueue : Promise.resolve());
         } catch (_f) {}
+        const burst = snap();
+        burst.persistBeforeForceFlush = burstBeforeFlush.persistCount;
+        burst.forceFlushAdded = (burst.persistCount || 0) - (burstBeforeFlush.persistCount || 0);
+        burst.longTaskMaxMs = Math.round(lt.maxMs * 10) / 10;
         try {
           perfCiHoldCoalesceWindow(false);
         } catch (_restore) {}
+        const integrity = typeof perfCiSyntheticIntegrity === "function" ? perfCiSyntheticIntegrity() : { ok: false };
         /* FPS 取样 3s */
         const fps = await new Promise((resolve) => {
           const start = performance.now();
@@ -452,22 +512,22 @@ async function main() {
             obs.disconnect();
           } catch (_d) {}
         }
-        const perf =
-          typeof getCloudSyncPerfSnapshot === "function" ? getCloudSyncPerfSnapshot() : null;
         const mem1 =
           performance.memory && performance.memory.usedJSHeapSize
             ? performance.memory.usedJSHeapSize
             : null;
         return {
+          burst,
+          spaced,
+          integrity,
           longTaskMaxMs: Math.round(lt.maxMs * 10) / 10,
           longTaskCount: lt.count,
-          stringifyCount: perf && perf.stringifyCount,
-          stringifyMs: perf && perf.stringifyMs,
-          persistCount: perf && perf.persistCount,
-          persistMs: perf && perf.persistMs,
-          persistCoalesceRescheduleCount: perf && perf.persistCoalesceRescheduleCount,
-          persistDeferredCount: perf && perf.persistDeferredCount,
-          saveStateCount: perf && perf.saveStateCount,
+          stringifyCount: burst.stringifyCount,
+          stringifyMs: burst.stringifyMs,
+          persistCount: burst.persistCount,
+          persistMs: burst.persistMs,
+          persistCoalesceRescheduleCount: burst.persistCoalesceRescheduleCount,
+          saveStateCount: burst.saveStateCount,
           fps: fps.fps,
           heapUsed0: mem0,
           heapUsed1: mem1
@@ -477,6 +537,64 @@ async function main() {
       "scenarioB"
     );
     report.measured.scenarioB = scenarioB;
+    if (CHECK_MODE === "monthly" || CHECK_MODE === "full") {
+      report.measured.scale = await page.evaluate(async () => {
+        function sleep(ms) {
+          return new Promise((r) => setTimeout(r, ms));
+        }
+        async function once(count) {
+          if (typeof perfCiSeedSyntheticState !== "function") return { count, seeded: false };
+          perfCiSeedSyntheticState(count);
+          if (typeof resetCloudSyncPerfCounters === "function") resetCloudSyncPerfCounters();
+          if (typeof setCloudSyncPerfEnabled === "function") setCloudSyncPerfEnabled(true);
+          const lt = { maxMs: 0 };
+          let obs = null;
+          try {
+            obs = new PerformanceObserver((list) => {
+              list.getEntries().forEach((e) => {
+                const d = Number(e.duration) || 0;
+                if (d > lt.maxMs) lt.maxMs = d;
+              });
+            });
+            obs.observe({ type: "longtask", buffered: false });
+          } catch (_o) {}
+          const t0 = performance.now();
+          try {
+            if (typeof saveState === "function") saveState();
+          } catch (_s) {}
+          await sleep(500);
+          try {
+            if (typeof flushLocalPersistedState === "function") flushLocalPersistedState("force");
+          } catch (_f) {}
+          if (typeof window.invalidateHabitDoneDayIndex === "function") window.invalidateHabitDoneDayIndex();
+          const tIndex = performance.now();
+          if (typeof getHabitDoneRowsForDay === "function") getHabitDoneRowsForDay("mauiHabit", "2020-03-01");
+          const indexMs = Math.round((performance.now() - tIndex) * 10) / 10;
+          if (obs) {
+            try { obs.disconnect(); } catch (_d) {}
+          }
+          const perf = typeof getCloudSyncPerfSnapshot === "function" ? getCloudSyncPerfSnapshot() : {};
+          const integrity = typeof perfCiSyntheticIntegrity === "function" ? perfCiSyntheticIntegrity() : { ok: false };
+          return {
+            count,
+            seeded: integrity.synthetic,
+            elapsedMs: Math.round(performance.now() - t0),
+            stringifyCount: perf.stringifyCount,
+            stringifyMs: perf.stringifyMs,
+            persistCount: perf.persistCount,
+            persistMs: perf.persistMs,
+            indexMs,
+            longTaskMaxMs: Math.round(lt.maxMs * 10) / 10,
+            integrityOk: !!integrity.ok
+          };
+        }
+        const rows = [];
+        rows.push(await once(5000));
+        rows.push(await once(10000));
+        if (typeof perfCiSeedSyntheticState === "function") perfCiSeedSyntheticState(2000);
+        return rows;
+      });
+    }
 
     /* ---- Habit / Forge 探针（本地计算，不写云） ---- */
     const habitForge = await page.evaluate(() => {
@@ -541,6 +659,40 @@ async function main() {
     report.measured.forge = habitForge.forge;
     report.measured.habitProbeKeys = CURRENT_HABIT_PROBE_KEYS.slice();
 
+
+    /* 打卡放在烟花之前的空闲页，量的是点击到按钮状态变化后的下一帧。 */
+    report.measured.interaction = await page.evaluate(async () => {
+      const samples = [];
+      try {
+        if (typeof setActiveHabitDesktopCategory === "function") setActiveHabitDesktopCategory("health");
+      } catch (_c) {}
+      const btn = document.querySelector('[data-habit-key="mauiHabit"] .habit-en-check-btn');
+      if (!btn) return { kind: "viewport-simulation", habitClick: { skipped: true, reason: "button-missing" } };
+      for (let i = 0; i < 5; i++) {
+        const before = btn.className;
+        const t0 = performance.now();
+        btn.click();
+        await new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        });
+        samples.push(Math.round(performance.now() - t0));
+        if (btn.className === before && i === 0) {
+          return { kind: "viewport-simulation", habitClick: { skipped: true, reason: "visual-state-unchanged", samples } };
+        }
+      }
+      const sorted = samples.slice().sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return {
+        kind: "viewport-simulation",
+        habitClick: {
+          samples,
+          medianMs: sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2),
+          minMs: sorted[0],
+          maxMs: sorted[sorted.length - 1],
+          note: "idle page, click to next frame after class change; not a physical device"
+        }
+      };
+    });
 
     /* ---- 场景 C：烟花（显式 kind，避免随机；测缓存/重放网络） ---- */
     const scenarioC = await withTimeout(
@@ -651,6 +803,34 @@ async function main() {
       "scenarioC"
     );
     report.measured.scenarioC = scenarioC;
+    report.measured.fireworksAssetBytes = fs.statSync(path.join(ROOT, "icons/fx/fx-power-fireworks.webp")).size;
+    const coldHits = [];
+    const cold = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      serviceWorkers: "block"
+    });
+    if (ISOLATED) {
+      await cold.addInitScript(() => {
+        window.__PERF_CI_ISOLATED = true;
+      });
+    }
+    await installDefaultDenyWall(cold);
+    const coldPage = await cold.newPage();
+    coldPage.on("response", (res) => {
+      recordFxResponse(res, coldHits);
+    });
+    await coldPage.goto(url, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+    await withTimeout(waitAppReady(coldPage), remain(), "coldFxReady");
+    await coldPage.evaluate(() => {
+      if (typeof playDoneVictoryFx === "function") playDoneVictoryFx({ mode: "power", kind: "fireworks" });
+    });
+    await coldPage.waitForTimeout(800);
+    report.measured.fireworksCold = {
+      serviceWorkers: "block",
+      hits: coldHits,
+      note: "首次实际加载。同页重放仍看 scenarioC.repeatNetBytes（只计 transferSize>0）。跨源且无 Timing-Allow-Origin 时 transferSize 会是 0，不能当成没有下载。"
+    };
+    await cold.close();
 
     /* ---- 场景 D 轻量：烟花 hold 期间点一次模块切换，看 LT ---- */
     const scenarioD = await withTimeout(
@@ -700,50 +880,6 @@ async function main() {
     );
     report.measured.scenarioD = scenarioD;
 
-    report.measured.interaction = await page.evaluate(async () => {
-      const out = { kind: "viewport-simulation" };
-      const t0 = performance.now();
-      try {
-        if (typeof setActiveHabitDesktopCategory === "function") setActiveHabitDesktopCategory("health");
-      } catch (_c) {}
-      const btn = document.querySelector('[data-habit-key="mauiHabit"] .habit-en-check-btn');
-      if (!btn) {
-        out.habitClick = { skipped: true, reason: "button-missing" };
-      } else {
-        const c0 = performance.now();
-        try {
-          btn.click();
-          out.habitClick = { ms: Math.round(performance.now() - c0) };
-        } catch (clickErr) {
-          out.habitClick = { skipped: true, reason: String(clickErr && clickErr.message ? clickErr.message : clickErr) };
-        }
-      }
-      out.switchMs = Math.round(performance.now() - t0);
-      const scroller = document.scrollingElement || document.documentElement;
-      const s0 = performance.now();
-      let frames = 0;
-      let dropped = 0;
-      let last = s0;
-      await new Promise((resolve) => {
-        function tick(t) {
-          frames += 1;
-          if (t - last > 32) dropped += 1;
-          last = t;
-          scroller.scrollTop = (scroller.scrollTop + 80) % 2000;
-          if (t - s0 < 1200) requestAnimationFrame(tick);
-          else resolve();
-        }
-        requestAnimationFrame(tick);
-      });
-      out.scroll = {
-        frames,
-        droppedFrames: dropped,
-        ms: Math.round(performance.now() - s0),
-        note: "viewport simulation, not a physical device"
-      };
-      return out;
-    });
-
     const viewportSamples = [];
     const ports =
       CHECK_MODE === "monthly" || CHECK_MODE === "full"
@@ -752,31 +888,46 @@ async function main() {
     for (let i = 0; i < ports.length; i++) {
       const vp = ports[i];
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      const sample = await page.evaluate(async (meta) => {
-        const start = performance.now();
-        let frames = 0;
-        let dropped = 0;
-        let last = start;
-        await new Promise((resolve) => {
-          function tick(t) {
-            frames += 1;
-            if (t - last > 32) dropped += 1;
-            last = t;
-            if (t - start < 800) requestAnimationFrame(tick);
-            else resolve();
-          }
-          requestAnimationFrame(tick);
-        });
-        return {
-          id: meta.id,
-          width: meta.width,
-          height: meta.height,
-          kind: meta.kind,
-          fps: Math.round((frames / ((performance.now() - start) / 1000)) * 10) / 10,
-          droppedFrames: dropped
-        };
-      }, vp);
-      viewportSamples.push(sample);
+      const repeats = [];
+      for (let r = 0; r < 5; r++) {
+        const sample = await page.evaluate(async (meta) => {
+          const scroller = document.scrollingElement || document.documentElement;
+          const start = performance.now();
+          let frames = 0;
+          let dropped = 0;
+          let last = start;
+          await new Promise((resolve) => {
+            function tick(t) {
+              frames += 1;
+              if (t - last > 32) dropped += 1;
+              last = t;
+              scroller.scrollTop = (scroller.scrollTop + 120) % 2400;
+              if (t - start < 800) requestAnimationFrame(tick);
+              else resolve();
+            }
+            requestAnimationFrame(tick);
+          });
+          return {
+            id: meta.id,
+            width: meta.width,
+            height: meta.height,
+            kind: meta.kind,
+            fps: Math.round((frames / ((performance.now() - start) / 1000)) * 10) / 10,
+            droppedFrames: dropped,
+            scrolled: true
+          };
+        }, vp);
+        repeats.push(sample);
+      }
+      const fpsValues = repeats.map((s) => s.fps);
+      viewportSamples.push({
+        id: vp.id,
+        width: vp.width,
+        height: vp.height,
+        kind: vp.kind,
+        repeats,
+        fps: spread(fpsValues)
+      });
     }
     report.measured.viewports = viewportSamples;
     report.measured.serviceWorker = await page.evaluate(async () => {
@@ -818,7 +969,10 @@ async function main() {
 
     /* 连续退化升级 + 归档（不 commit） */
     const streak = loadStreakState(STATE_DIR);
-    updateStreakAndEscalate(streak, report.comparison.findings || [], 2);
+    updateStreakAndEscalate(streak, report.comparison.findings || [], 2, {
+      mode: CHECK_MODE,
+      testedMetrics: testedMetricNames(report.measured)
+    });
     saveStreakState(STATE_DIR, streak);
     report.comparison.streak = streak;
     let sev = "ok";
@@ -868,24 +1022,24 @@ async function main() {
       };
     }
 
-    report.measured.safety = {
+    const wall = summarizeWall(safety);
+    report.measured.fireworksNetwork = fxTraffic.slice();
+    report.measured.safety = Object.assign({}, wall, {
       isolated: ISOLATED,
-      blockedCount: safety.blocked.length,
-      blockedCloudCount: safety.blocked.filter((x) => x.cloud).length,
-      cloudWritesCompleted: safety.cloudWritesCompleted,
-      blockedHosts: Array.from(new Set(safety.blocked.map((x) => x.host).filter(Boolean))).slice(0, 8),
-      blockedPaths: safety.blocked.slice(0, 8).map((x) => x.method + " " + x.path),
+      cloudWritesCompleted: wall.completedNonLoopback,
       productionUnlock: ALLOW_PRODUCTION_UNLOCK,
       seeded: !!(report.measured.synthetic && report.measured.synthetic.seeded),
-      saveBurstRan: !(report.measured.scenarioB && report.measured.scenarioB.skipped)
-    };
+      saveBurstRan: !(report.measured.scenarioB && report.measured.scenarioB.skipped),
+      integrityOk: !!(report.measured.scenarioB && report.measured.scenarioB.integrity && report.measured.scenarioB.integrity.ok)
+    });
     if (
       ISOLATED &&
       (!report.measured.safety.seeded ||
         !report.measured.safety.saveBurstRan ||
+        !report.measured.safety.integrityOk ||
         report.measured.safety.cloudWritesCompleted !== 0)
     ) {
-      throw new Error("isolation proof failed: seed, save burst, or cloud write guard did not hold");
+      throw new Error("isolation proof failed: seed, save burst, integrity, or network wall did not hold");
     }
     await browser.close();
     browser = null;

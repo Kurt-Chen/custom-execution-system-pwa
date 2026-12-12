@@ -14,7 +14,7 @@
 | 触发 | 说明 |
 |------|------|
 | 定时 | 每月 **1 日、16 日** **北京时间 08:17**（UTC `17 0 1,16 * *`），同日 **20:17** 补跑一次 |
-| 补跑 | 若 16 小时内已有体检记录，定时触发会跳过。手动触发不跳过。GitHub 定时本身不保证准点 |
+| 补跑 | 只有同一北京日、同一模式、且结论为 PASS 才跳过。失败、退化和基础设施错误都会补跑。手动触发不跳过 |
 | 自动模式 | 1 日 → `monthly`；16 日 → `biweekly` |
 | 手动 | Actions → **PWA performance check** → **Run workflow** |
 
@@ -36,7 +36,9 @@
 
 ## 数据安全
 
-定时体检设置 `PERF_CI_ISOLATED=1`：页面脚本看到 `__PERF_CI_ISOLATED` 后不发起云同步，路由层拦截阿里云与 Firebase，并且不注入正式站密码。`saveState` 突发只在这个标记为真时执行，数据留在当次浏览器里。
+定时体检设置 `PERF_CI_ISOLATED=1`。另外还有一道不看这个标记的网络墙：非回环请求一律中止。默认 URL 是 `http://127.0.0.1:8765/`，指向正式站会直接拒绝。`saveState` 突发只在隔离标记为真时执行。
+
+`ci-baseline.json` 的 `metrics` 仍是 null。报告里的「仅通过绝对上限检查，不能证明性能没有退化」表示相对基线还没在 GitHub runner 上建立。本机五次测量在 `local-noise-study.json`，`adopted` 为 false，不能抄进 `metrics`。
 
 视口结果是 Playwright 模拟（`viewport-simulation`），不是真机。跨设备同步准确性标为未验证。
 

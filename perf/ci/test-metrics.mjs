@@ -7,7 +7,8 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { compareToCiBaseline } from "./compare.mjs";
-import { loadStreakState, saveStreakState, updateStreakAndEscalate } from "./history.mjs";
+import { loadStreakState, saveStreakState, shouldSkipScheduledRerun, updateStreakAndEscalate } from "./history.mjs";
+import { assertLoopbackTarget } from "./network-wall.mjs";
 import {
   classifyCacheAdvance,
   isAliyunHost,
@@ -67,19 +68,67 @@ function testStreakChainsOnDisk() {
   updateStreakAndEscalate(
     first,
     [{ metric: "persistCount_B", severity: "regression", message: "persist=10" }],
-    2
+    2,
+    { mode: "biweekly", testedMetrics: ["persistCount_B"] }
   );
   saveStreakState(dir, first);
   const second = loadStreakState(dir);
   updateStreakAndEscalate(
     second,
     [{ metric: "persistCount_B", severity: "regression", message: "persist=10" }],
-    2
+    2,
+    { mode: "biweekly", testedMetrics: ["persistCount_B"] }
   );
-  assert.strictEqual(second.metrics.persistCount_B.consecutiveBad, 2);
-  const cleared = loadStreakState(dir);
-  updateStreakAndEscalate(cleared, [], 2);
-  assert.strictEqual(cleared.metrics.persistCount_B.consecutiveBad, 0);
+  assert.strictEqual(second.metrics["biweekly:persistCount_B"].consecutiveBad, 2);
+  second.metrics["monthly:persistCount_spaced"] = { consecutiveBad: 2 };
+  updateStreakAndEscalate(second, [], 2, {
+    mode: "biweekly",
+    testedMetrics: ["persistCount_B"]
+  });
+  assert.strictEqual(second.metrics["biweekly:persistCount_B"].consecutiveBad, 0);
+  assert.strictEqual(second.metrics["monthly:persistCount_spaced"].consecutiveBad, 2);
+}
+
+function testSkipOnlySameDayPass() {
+  const summaries = [
+    { at: "2026-12-16T00:20:00.000Z", mode: "biweekly", verdict: "REGRESSION" },
+    { at: "2026-12-16T00:30:00.000Z", mode: "monthly", verdict: "PASS" }
+  ];
+  assert.strictEqual(shouldSkipScheduledRerun(summaries, "biweekly", "2026-12-16T12:17:00.000Z"), null);
+  const withPass = summaries.concat([
+    { at: "2026-12-16T00:40:00.000Z", mode: "biweekly", verdict: "PASS" }
+  ]);
+  assert.ok(shouldSkipScheduledRerun(withPass, "biweekly", "2026-12-16T12:17:00.000Z"));
+  assert.strictEqual(shouldSkipScheduledRerun(withPass, "biweekly", "2026-12-17T00:17:00.000Z"), null);
+}
+
+function testLoopbackOnly() {
+  assert.throws(() => assertLoopbackTarget("https://kurt-chen.github.io/custom-execution-system-pwa/", false));
+  assert.doesNotThrow(() => assertLoopbackTarget("http://127.0.0.1:8765/", false));
+}
+
+function testAbsoluteOnlySentence() {
+  const compared = compareToCiBaseline(
+    { metrics: null, thresholds: { absoluteCeilings: {} }, environment: {} },
+    { boot: { toInteractiveMs: 1000 } },
+    { runnerOs: "Linux", browser: "chromium" }
+  );
+  assert.ok(
+    compared.findings.some((f) => f.message === "仅通过绝对上限检查，不能证明性能没有退化")
+  );
+}
+
+function testImmediateFlushFailsBurstCeiling() {
+  const compared = compareToCiBaseline(
+    {
+      metrics: null,
+      thresholds: { absoluteCeilings: { persistCount_B: 3 } },
+      environment: {}
+    },
+    { scenarioB: { burst: { persistCount: 12 } } },
+    { runnerOs: "Linux", browser: "chromium" }
+  );
+  assert.strictEqual(compared.severity, "regression");
 }
 
 function testPageWeight() {
@@ -117,4 +166,8 @@ testCacheAdvanceDoesNotWarn();
 testStreakChainsOnDisk();
 testPageWeight();
 testCeilingStillFailsPersist10();
+testSkipOnlySameDayPass();
+testLoopbackOnly();
+testAbsoluteOnlySentence();
+testImmediateFlushFailsBurstCeiling();
 console.log("perf-ci unit checks ok");
