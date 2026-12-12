@@ -38,7 +38,7 @@
 
 定时体检设置 `PERF_CI_ISOLATED=1`。另外还有一道不看这个标记的网络墙：非回环请求一律中止。默认 URL 是 `http://127.0.0.1:8765/`，指向正式站会直接拒绝。`saveState` 突发只在隔离标记为真时执行。
 
-`ci-baseline.json` 的 `metrics` 仍是 null。报告里的「仅通过绝对上限检查，不能证明性能没有退化」表示相对基线还没在 GitHub runner 上建立。本机五次测量在 `local-noise-study.json`，`adopted` 为 false，不能抄进 `metrics`。
+`ci-baseline.json` 的 `metrics` 仍是 null，直到同一 GitHub 提交上有五次 runner 测量并经审阅写入。报告会写「仅通过绝对上限检查，不能证明性能没有退化」。本机测量不能抄进 `metrics`。历史若无法推回 `main`，会追加到 `perf-ci-history`，不删除已有条目。
 
 视口结果是 Playwright 模拟（`viewport-simulation`），不是真机。跨设备同步准确性标为未验证。
 

@@ -64,6 +64,8 @@ export function testedMetricNames(measured) {
     if (typeof value === "number" && !Number.isNaN(value)) names.push(name);
   };
   add("bootToInteractiveMs", measured.boot && measured.boot.toInteractiveMs);
+  add("scriptDurationMs", measured.boot && measured.boot.cdpMs && measured.boot.cdpMs.ScriptDuration);
+  add("taskDurationMs", measured.boot && measured.boot.cdpMs && measured.boot.cdpMs.TaskDuration);
   add("longTaskMaxMs_A", measured.scenarioA && measured.scenarioA.longTaskMaxMs);
   add("longTaskMaxMs_B", scenarioBPick(measured, "longTaskMaxMs"));
   add("stringifyCount_B", scenarioBPick(measured, "stringifyCount"));
@@ -127,6 +129,8 @@ export function compareToCiBaseline(baseline, measured, env) {
 
   const proposedMetrics = {
     bootToInteractiveMs: measured.boot && measured.boot.toInteractiveMs,
+    scriptDurationMs: measured.boot && measured.boot.cdpMs && measured.boot.cdpMs.ScriptDuration,
+    taskDurationMs: measured.boot && measured.boot.cdpMs && measured.boot.cdpMs.TaskDuration,
     longTaskMaxMs_A: measured.scenarioA && measured.scenarioA.longTaskMaxMs,
     longTaskMaxMs_B: scenarioBPick(measured, "longTaskMaxMs"),
     stringifyCount_B: scenarioBPick(measured, "stringifyCount"),
@@ -146,6 +150,8 @@ export function compareToCiBaseline(baseline, measured, env) {
   if (baseMetrics && typeof baseMetrics === "object" && !drift.drifted) {
     const pairs = [
       ["bootToInteractiveMs", proposedMetrics.bootToInteractiveMs],
+      ["scriptDurationMs", proposedMetrics.scriptDurationMs],
+      ["taskDurationMs", proposedMetrics.taskDurationMs],
       ["longTaskMaxMs_A", proposedMetrics.longTaskMaxMs_A],
       ["longTaskMaxMs_B", proposedMetrics.longTaskMaxMs_B],
       ["stringifyCount_B", proposedMetrics.stringifyCount_B],
@@ -159,7 +165,34 @@ export function compareToCiBaseline(baseline, measured, env) {
     for (const [key, cur] of pairs) {
       const base = baseMetrics[key];
       const r = ratio(cur, base);
-      if (r == null) continue;
+      if (r == null) {
+        if (!key.includes("Ms") || typeof cur !== "number" || typeof base !== "number") continue;
+        const delta = cur - base;
+        const warnDelta = (baseline.thresholds && baseline.thresholds.nearZeroWarningDeltaMs) || 100;
+        const regDelta = (baseline.thresholds && baseline.thresholds.nearZeroRegressionDeltaMs) || 400;
+        if (delta >= regDelta) {
+          findings.push({
+            kind: "relative_absolute_delta",
+            severity: "regression",
+            metric: key,
+            current: cur,
+            baseline: base,
+            delta,
+            message: `${key} 比 CI 基线高 ${delta}ms（基数接近 0，≥${regDelta}ms）`
+          });
+        } else if (delta >= warnDelta) {
+          findings.push({
+            kind: "relative_absolute_delta",
+            severity: "warning",
+            metric: key,
+            current: cur,
+            baseline: base,
+            delta,
+            message: `${key} 比 CI 基线高 ${delta}ms（基数接近 0，≥${warnDelta}ms）`
+          });
+        }
+        continue;
+      }
       if (r >= regR) {
         findings.push({
           kind: "relative",
