@@ -40,12 +40,26 @@ def _install_tablestore_stub():
             pass
 
     class OTSServiceError(Exception):
-        pass
+        def __init__(self, code=""):
+            Exception.__init__(self, code)
+            self.code = code
+
+    class SingleColumnCondition(object):
+        def __init__(self, column_name, column_value, comparator, pass_if_missing=False):
+            self.column_name = column_name
+            self.column_value = column_value
+            self.comparator = comparator
+            self.pass_if_missing = pass_if_missing
+
+    class ComparatorType(object):
+        EQUAL = "EQUAL"
 
     mod.OTSClient = OTSClient
     mod.Row = Row
     mod.Condition = Condition
     mod.OTSServiceError = OTSServiceError
+    mod.SingleColumnCondition = SingleColumnCondition
+    mod.ComparatorType = ComparatorType
     sys.modules["tablestore"] = mod
 
 

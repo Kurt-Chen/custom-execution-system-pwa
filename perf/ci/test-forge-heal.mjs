@@ -675,8 +675,10 @@ const result = await page.evaluate(async () => {
       settings: null
     };
     let raceGets = 0;
-    let racePosts = 0;
+    let raceConflicts = 0;
     let raceBody = null;
+    let raceVersion = 1;
+    let raceCurrent = staleShell;
     aliyunExpFetchJson = async function (method, url, body) {
       const m = String(method || "GET").toUpperCase();
       const pack = function (status, data) {
@@ -686,12 +688,30 @@ const result = await page.evaluate(async () => {
         const u = String(url || "");
         if (u.indexOf("aliyun-meta-") >= 0) return pack(404, { error: "not_found" });
         raceGets += 1;
-        const payload = raceGets === 1 ? staleShell : freshShell;
-        return pack(200, { data: { attrs: { payload: JSON.parse(JSON.stringify(payload)) } } });
+        return pack(200, {
+          data: {
+            attrs: {
+              payload: JSON.parse(JSON.stringify(raceCurrent)),
+              cas_version: raceVersion
+            }
+          }
+        });
       }
       if (body && body.payload && body.payload.kind === "forge-real-v1") {
-        racePosts += 1;
+        if (raceConflicts === 0) {
+          raceConflicts += 1;
+          raceVersion = 2;
+          raceCurrent = freshShell;
+          return pack(409, { ok: false, error: "conflict", code: "conflict" });
+        }
+        if (body.expectedVersion !== raceVersion) {
+          raceConflicts += 1;
+          return pack(409, { ok: false, error: "conflict", code: "conflict" });
+        }
+        raceCurrent = body.payload;
+        raceVersion = body.expectedVersion + 1;
         raceBody = body;
+        return pack(200, { ok: true, committed: true, casVersion: raceVersion });
       }
       return pack(200, { ok: true });
     };
@@ -708,7 +728,7 @@ const result = await page.evaluate(async () => {
     await flushAliyunForgeRealQueue();
     stopTimer();
     const raced = raceBody && raceBody.payload && raceBody.payload.items;
-    cases.regetRan = raceGets >= 2 && racePosts === 1;
+    cases.regetRan = raceGets >= 2 && raceConflicts === 1 && raceBody && raceBody.expectedVersion === 2;
     cases.regetKeepsQuick =
       !!(raced && raced["tablet-quick"] && raced["tablet-quick"].forgeBodyMeta.amount === "10");
     cases.regetKeepsSlow =
@@ -717,19 +737,24 @@ const result = await page.evaluate(async () => {
       !!(raced && raced["phone-plank"] && raced["phone-plank"].forgeBodyMeta.amount === "20");
 
     let failGets = 0;
-    let failPosts = 0;
-    aliyunExpFetchJson = async function (method) {
+    let failCommitted = 0;
+    aliyunExpFetchJson = async function (method, url, body) {
       const m = String(method || "GET").toUpperCase();
       const pack = function (status, data) {
         return { ok: status >= 200 && status < 300, status: status, data: data, bytes: 0, elapsedMs: 0 };
       };
       if (m === "GET") {
         failGets += 1;
-        if (failGets === 1) return pack(200, { data: { attrs: { payload: staleShell } } });
+        if (failGets === 1) {
+          return pack(200, { data: { attrs: { payload: staleShell, cas_version: 1 } } });
+        }
         return pack(503, { error: "unavailable" });
       }
-      failPosts += 1;
-      return pack(200, { ok: true });
+      if (body && body.expectedVersion === 1) {
+        return pack(409, { ok: false, error: "conflict", code: "conflict" });
+      }
+      failCommitted += 1;
+      return pack(200, { ok: true, committed: true, casVersion: 2 });
     };
     forgeOutboxWrite([
       {
@@ -751,7 +776,7 @@ const result = await page.evaluate(async () => {
     aliyunForgeRealFlushing = false;
     await flushAliyunForgeRealQueue();
     stopTimer();
-    cases.regetFailAbortsPost = failGets >= 2 && failPosts === 0;
+    cases.regetFailAbortsPost = failGets >= 2 && failCommitted === 0;
     cases.regetFailKeepsOutbox = !!(outboxOf(slowNow.id) && outboxOf(slowNow.id).explicit === true);
 
     const quickRow = {
@@ -1159,6 +1184,348 @@ assert.strictEqual(clientB.hasA, true);
 assert.strictEqual(clientB.hasB, true);
 const both = clientB;
 
+function casStore() {
+  const box = {
+    version: 0,
+    payload: null,
+    conflicts: 0,
+    commits: 0,
+    forgeGets: 0,
+    forgePosts: 0,
+    lostLeft: 0,
+    gateGets: 0,
+    waiting: []
+  };
+  const handler = async function (method, url, bodyText) {
+    const m = String(method || "GET").toUpperCase();
+    let body = null;
+    try {
+      body = bodyText ? JSON.parse(bodyText) : null;
+    } catch (_e) {
+      body = null;
+    }
+    let id = "";
+    if (body && body.id) id = String(body.id);
+    else {
+      const u = String(url || "");
+      const idx = u.indexOf("/smoke/");
+      if (idx >= 0) id = decodeURIComponent(u.slice(idx + 7).split("?")[0]);
+    }
+    if (id.indexOf("aliyun-meta-") === 0) {
+      return { status: 200, body: JSON.stringify({ ok: true }) };
+    }
+    const isForge = id.indexOf("aliyun-forge-real-v1-") === 0;
+    if (m === "GET" && isForge) box.forgeGets += 1;
+    if (m === "GET") {
+      if (isForge && box.gateGets > 0) {
+        await new Promise((resolve) => {
+          box.waiting.push(resolve);
+          if (box.waiting.length >= box.gateGets) {
+            const all = box.waiting.splice(0, box.waiting.length);
+            box.gateGets = 0;
+            all.forEach((fn) => fn());
+          }
+        });
+      }
+      if (!box.payload) return { status: 404, body: JSON.stringify({ error: "not_found" }) };
+      return {
+        status: 200,
+        body: JSON.stringify({
+          data: { attrs: { payload: box.payload, cas_version: box.version } }
+        })
+      };
+    }
+    if (m === "POST" && isForge) {
+      box.forgePosts += 1;
+      if (!body || typeof body.expectedVersion !== "number") {
+        return { status: 409, body: JSON.stringify({ ok: false, code: "cas_required" }) };
+      }
+      if (body.expectedVersion !== box.version) {
+        box.conflicts += 1;
+        return { status: 409, body: JSON.stringify({ ok: false, code: "conflict" }) };
+      }
+      box.payload = body.payload;
+      box.version += 1;
+      box.commits += 1;
+      if (box.lostLeft > 0) {
+        box.lostLeft -= 1;
+        return { status: 599, body: JSON.stringify({ error: "lost-response" }) };
+      }
+      return {
+        status: 200,
+        body: JSON.stringify({ ok: true, committed: true, casVersion: box.version })
+      };
+    }
+    return { status: 400, body: JSON.stringify({ error: "bad" }) };
+  };
+  return { box: box, handler: handler };
+}
+
+const cas = casStore();
+const contextC = await browser.newContext();
+const contextD = await browser.newContext();
+const contextE = await browser.newContext();
+walls.push(await installDefaultDenyWall(contextC));
+walls.push(await installDefaultDenyWall(contextD));
+walls.push(await installDefaultDenyWall(contextE));
+const openC = await openIsolatedPage(contextC);
+const openD = await openIsolatedPage(contextD);
+const openE = await openIsolatedPage(contextE);
+errors.push.apply(errors, openC.errors);
+errors.push.apply(errors, openD.errors);
+errors.push.apply(errors, openE.errors);
+async function bindCas(pageObj) {
+  await pageObj.exposeFunction("__forgeCasFetch", cas.handler);
+  await pageObj.evaluate(() => {
+    aliyunExpFetchJson = async function (method, url, body) {
+      const res = await window.__forgeCasFetch(
+        String(method || "GET"),
+        String(url || ""),
+        body == null ? "" : JSON.stringify(body)
+      );
+      let data = null;
+      try {
+        data = res && res.body ? JSON.parse(res.body) : null;
+      } catch (_e) {
+        data = null;
+      }
+      const status = res && res.status ? res.status : 0;
+      return { ok: status >= 200 && status < 300, status: status, data: data, bytes: 0, elapsedMs: 0 };
+    };
+  });
+}
+await bindCas(openC.page);
+await bindCas(openD.page);
+await bindCas(openE.page);
+
+async function flushOne(pageObj, spec) {
+  return pageObj.evaluate(async (row) => {
+    const stop = function () {
+      if (aliyunForgeRealFlushTimer) {
+        clearTimeout(aliyunForgeRealFlushTimer);
+        aliyunForgeRealFlushTimer = null;
+      }
+    };
+    stop();
+    forgeOutboxLocalReady = true;
+    forgeOutboxWrite([]);
+    aliyunForgeRealFlushing = false;
+    if (row.op === "tombstone") {
+      state.done = [];
+      aliyunForgeRealQueue = [
+        {
+          reason: "delete",
+          mutation: {
+            op: "tombstone",
+            id: row.id,
+            deletedAt: row.ts,
+            reason: "delete"
+          },
+          queuedAt: row.ts
+        }
+      ];
+    } else {
+      state.done = [row.item];
+      aliyunForgeRealQueue = [
+        {
+          reason: "checkin-body",
+          mutation: {
+            op: "upsert",
+            id: row.item.id,
+            item: aliyunForgeRealCloneItemForCloud(row.item)
+          },
+          queuedAt: row.item.updatedAt
+        }
+      ];
+    }
+    let failed = false;
+    try {
+      await flushAliyunForgeRealQueue();
+    } catch (_e) {
+      failed = true;
+    }
+    stop();
+    return {
+      outbox: forgeOutboxRead().length,
+      queue: aliyunForgeRealQueue.length,
+      failed: failed
+    };
+  }, spec);
+}
+
+function forgeItem(id, dateKey, amount, rowKey, kind) {
+  const ts = Date.parse("2026-12-13T02:00:00.000Z") + amount;
+  const mind = kind === "mind";
+  const item = {
+    id: id,
+    text: (mind ? "【Forge·Mind】" : "【Forge·Body】") + rowKey + " · " + amount,
+    createdAt: ts,
+    completedAt: ts,
+    updatedAt: ts
+  };
+  if (mind) item.forgeMindMeta = { dateKey: dateKey, minutes: String(amount), rowKey: rowKey };
+  else item.forgeBodyMeta = { dateKey: dateKey, amount: String(amount), rowKey: rowKey };
+  return item;
+}
+
+cas.box.gateGets = 3;
+const created = await Promise.all([
+  flushOne(openC.page, { item: forgeItem("pc-quick", "2026-12-13", 10, "凯格尔", "body") }),
+  flushOne(openD.page, { item: forgeItem("phone-slow", "2026-12-13", 8, "慢速凯格尔", "body") }),
+  flushOne(openE.page, { item: forgeItem("tablet-reverse", "2026-12-12", 2, "反向凯格尔", "body") })
+]);
+const createdItems = (cas.box.payload && cas.box.payload.items) || {};
+assert.strictEqual(created.every((x) => x.outbox === 0 && x.queue === 0), true);
+assert.strictEqual(createdItems["pc-quick"].forgeBodyMeta.amount, "10");
+assert.strictEqual(createdItems["pc-quick"].forgeBodyMeta.dateKey, "2026-12-13");
+assert.strictEqual(createdItems["phone-slow"].forgeBodyMeta.rowKey, "慢速凯格尔");
+assert.strictEqual(createdItems["tablet-reverse"].forgeBodyMeta.amount, "2");
+assert.strictEqual(createdItems["tablet-reverse"].forgeBodyMeta.dateKey, "2026-12-12");
+assert.ok(cas.box.conflicts >= 1);
+const createConflicts = cas.box.conflicts;
+
+cas.box.version = 1;
+cas.box.payload = {
+  kind: "forge-real-v1",
+  envelopeUpdatedAt: 1,
+  items: {
+    "keep-body": forgeItem("keep-body", "2026-12-13", 12, "俯卧撑", "body")
+  },
+  tombstones: {},
+  settings: null
+};
+cas.box.conflicts = 0;
+cas.box.gateGets = 3;
+const updated = await Promise.all([
+  flushOne(openC.page, { item: forgeItem("pc-mind", "2026-12-13", 3, "生理叹息", "mind") }),
+  flushOne(openD.page, { item: forgeItem("phone-body", "2026-12-11", 15, "引体向上", "body") }),
+  flushOne(openE.page, { item: forgeItem("tablet-quick-2", "2026-12-13", 6, "凯格尔", "body") })
+]);
+const updatedItems = cas.box.payload.items;
+assert.strictEqual(updated.every((x) => x.outbox === 0 && x.queue === 0), true);
+assert.strictEqual(updatedItems["keep-body"].forgeBodyMeta.amount, "12");
+assert.strictEqual(updatedItems["pc-mind"].forgeMindMeta.minutes, "3");
+assert.strictEqual(updatedItems["phone-body"].forgeBodyMeta.dateKey, "2026-12-11");
+assert.strictEqual(updatedItems["tablet-quick-2"].forgeBodyMeta.rowKey, "凯格尔");
+assert.ok(cas.box.conflicts >= 1);
+const quickTwice = Object.keys(updatedItems).filter((k) => k === "tablet-quick-2");
+assert.strictEqual(quickTwice.length, 1);
+
+cas.box.conflicts = 0;
+cas.box.gateGets = 2;
+const deleted = await Promise.all([
+  flushOne(openC.page, { op: "tombstone", id: "keep-body", ts: Date.parse("2026-12-13T08:00:00.000Z") }),
+  flushOne(openD.page, { item: forgeItem("phone-plank", "2026-12-13", 20, "平板支撑", "body") })
+]);
+assert.strictEqual(deleted.every((x) => x.outbox === 0 && x.queue === 0), true);
+assert.ok(cas.box.payload.tombstones && cas.box.payload.tombstones["keep-body"]);
+assert.ok(!cas.box.payload.items["keep-body"]);
+assert.strictEqual(cas.box.payload.items["phone-plank"].forgeBodyMeta.amount, "20");
+assert.strictEqual(cas.box.payload.items["pc-mind"].forgeMindMeta.minutes, "3");
+
+cas.box.lostLeft = 1;
+cas.box.gateGets = 0;
+const beforeLost = cas.box.commits;
+const lost = await flushOne(openE.page, { item: forgeItem("lost-kegel", "2026-12-13", 4, "凯格尔", "body") });
+assert.strictEqual(cas.box.commits, beforeLost + 1);
+assert.ok(lost.queue > 0 || lost.outbox > 0);
+const lostRetry = await flushOne(openE.page, { item: forgeItem("lost-kegel", "2026-12-13", 4, "凯格尔", "body") });
+assert.strictEqual(lostRetry.outbox, 0);
+assert.strictEqual(lostRetry.queue, 0);
+assert.strictEqual(cas.box.payload.items["lost-kegel"].forgeBodyMeta.amount, "4");
+assert.strictEqual(
+  Object.keys(cas.box.payload.items).filter((k) => k === "lost-kegel").length,
+  1
+);
+const quietGets = cas.box.forgeGets;
+const quietPosts = cas.box.forgePosts;
+const quiet = await flushOne(openC.page, {
+  item: forgeItem("quiet-mind", "2026-12-13", 5, "冥想", "mind")
+});
+assert.strictEqual(quiet.failed, false);
+assert.strictEqual(cas.box.forgeGets - quietGets, 1);
+assert.strictEqual(cas.box.forgePosts - quietPosts, 1);
+assert.strictEqual(cas.box.payload.items["quiet-mind"].forgeMindMeta.minutes, "5");
+
+const catalog = await openC.page.evaluate(() => {
+  return Array.from(document.querySelectorAll("[data-forge-wp-row-key]")).map((el) => ({
+    key: el.getAttribute("data-forge-wp-row-key"),
+    body: String(el.className || "").indexOf("forge-task-card--body") >= 0
+  }));
+});
+assert.ok(catalog.length >= 22);
+const pages = [openC.page, openD.page, openE.page];
+const buckets = [[], [], []];
+catalog.forEach((row, i) => {
+  const dateKey = row.key === "反向凯格尔" ? "2026-12-12" : (i % 3 === 0 ? "2026-12-11" : "2026-12-13");
+  buckets[i % 3].push(
+    forgeItem(
+      "cat-" + i,
+      dateKey,
+      (i % 9) + 1,
+      row.key,
+      row.body ? "body" : "mind"
+    )
+  );
+});
+cas.box.gateGets = 3;
+cas.box.conflicts = 0;
+const catalogFlush = await Promise.all(buckets.map((rows, i) => {
+  return pages[i].evaluate(async (list) => {
+    const stop = function () {
+      if (aliyunForgeRealFlushTimer) {
+        clearTimeout(aliyunForgeRealFlushTimer);
+        aliyunForgeRealFlushTimer = null;
+      }
+    };
+    stop();
+    forgeOutboxLocalReady = true;
+    forgeOutboxWrite([]);
+    aliyunForgeRealFlushing = false;
+    state.done = list;
+    aliyunForgeRealQueue = list.map(function (item) {
+      return {
+        reason: "checkin",
+        mutation: {
+          op: "upsert",
+          id: item.id,
+          item: aliyunForgeRealCloneItemForCloud(item)
+        },
+        queuedAt: item.updatedAt
+      };
+    });
+    let failed = false;
+    try {
+      await flushAliyunForgeRealQueue();
+    } catch (_e) {
+      failed = true;
+    }
+    stop();
+    return { failed: failed, queue: aliyunForgeRealQueue.length };
+  }, rows);
+}));
+assert.strictEqual(catalogFlush.every((x) => !x.failed && x.queue === 0), true);
+assert.ok(cas.box.conflicts >= 1);
+const catalogItems = Object.keys(cas.box.payload.items).map((id) => cas.box.payload.items[id]);
+catalog.forEach((row) => {
+  const hit = catalogItems.filter((item) => {
+    if (String(item.id || "").indexOf("cat-") !== 0) return false;
+    const meta = row.body ? item.forgeBodyMeta : item.forgeMindMeta;
+    return meta && meta.rowKey === row.key;
+  });
+  assert.strictEqual(hit.length, 1, row.key);
+  if (row.body) assert.ok(hit[0].forgeBodyMeta.amount);
+  else assert.ok(hit[0].forgeMindMeta.minutes);
+  if (row.key === "反向凯格尔") assert.strictEqual(hit[0].forgeBodyMeta.dateKey, "2026-12-12");
+  if (row.key === "凯格尔" || row.key === "慢速凯格尔") {
+    assert.strictEqual(hit[0].forgeBodyMeta.dateKey, "2026-12-13");
+  }
+});
+const concurrent = {
+  createConflicts: createConflicts,
+  version: cas.box.version
+};
+
 await browser.close();
 server.close();
 let nonLoopback = 0;
@@ -1174,6 +1541,7 @@ console.log(
     cases: Object.keys(casesOnly).length,
     reload: reloadResult,
     twoClient: both,
+    concurrent: concurrent,
     nonLoopback: nonLoopback
   })
 );

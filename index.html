@@ -123511,7 +123511,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261213a";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261213b";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -144550,6 +144550,7 @@
     let aliyunForgeRealQueue = [];
     let aliyunForgeRealFlushTimer = null;
     let aliyunForgeRealFlushing = false;
+    let aliyunForgeRealCasBackoffMs = 1500;
     let aliyunForgeRealLastReport = null;
     let aliyunForgeRealSuppressPush = false;
     /** 本次会话已确认在云端信封里的今日 Forge 行，避免无变化拉取反复解析 */
@@ -145607,6 +145608,20 @@
       });
     }
 
+    function aliyunForgeRealReadCasVersion(attrs) {
+      if (!attrs || typeof attrs !== "object") return 0;
+      const raw = attrs.cas_version != null ? attrs.cas_version : attrs.casVersion;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || n < 0) return 0;
+      return Math.floor(n);
+    }
+
+    function aliyunForgeRealSleep(ms) {
+      return new Promise(function (resolve) {
+        setTimeout(resolve, ms);
+      });
+    }
+
     async function flushAliyunForgeRealQueue() {
       if (aliyunForgeRealFlushing) return;
       if (!isAliyunForgeRealSyncEnabled()) {
@@ -145664,6 +145679,7 @@
       let ok = false;
       let errMsg = "";
       let requeuedAfterFail = false;
+      let casCommitted = false;
       try {
         if (!base || aliyunExpHasForbiddenSecret(base)) {
           throw new Error(!base ? "缺少 Function URL" : "URL 疑似含 AccessKey");
@@ -145676,6 +145692,8 @@
 
         const tParse0 = Date.now();
         let env = aliyunForgeRealEmptyEnvelope();
+        let casExpected = 0;
+        let casSourceRaw = null;
         const getNotFound =
           getRes.status === 404 || (getRes.data && getRes.data.error === "not_found");
         if (getRes.ok && getRes.data && getRes.data.data) {
@@ -145707,6 +145725,8 @@
             throw new Error("Forge envelope payload invalid type — abort flush");
           }
           env = aliyunForgeRealParseEnvelope(rawPayload);
+          casSourceRaw = rawPayload;
+          casExpected = aliyunForgeRealReadCasVersion(attrs);
         } else if (getNotFound) {
           aliyunForgeRealAppendLog("flush GET not_found：首次写入，使用空信封");
         } else {
@@ -145718,11 +145738,12 @@
           );
         }
         parseMs = Date.now() - tParse0;
-        const firstEnvelopeUpdatedAt = Number(env && env.envelopeUpdatedAt) || 0;
 
         const tMerge0 = Date.now();
         function aliyunForgeRealRebuildFlushEnv(rawPayload) {
-          const next = aliyunForgeRealParseEnvelope(rawPayload);
+          const next = rawPayload == null
+            ? aliyunForgeRealEmptyEnvelope()
+            : aliyunForgeRealParseEnvelope(rawPayload);
           for (let ri = 0; ri < batch.length; ri++) {
             aliyunForgeRealApplyMutationToEnvelope(next, batch[ri].mutation);
           }
@@ -145731,110 +145752,124 @@
           } catch (_legacyRebuild) {}
           aliyunForgeRealAbsorbLocalTodayIntoEnvelope(next, batch);
           next.roomId = String(cloudSyncRoomId || next.roomId || "");
+          next.envelopeUpdatedAt = Date.now();
           return next;
         }
-        for (let i = 0; i < batch.length; i++) {
-          aliyunForgeRealApplyMutationToEnvelope(env, batch[i].mutation);
-        }
-        try {
-          forgeOutboxMigrateLegacy20261212(env);
-        } catch (_legacy) {}
-        aliyunForgeRealAbsorbLocalTodayIntoEnvelope(env, batch);
-        env.roomId = String(cloudSyncRoomId || env.roomId || "");
         /*
-         * RMW：首 GET 与 POST 之间，另一端可能已经写入快速/慢速/反向凯格尔或其他 Forge 打卡。
-         * 已有文档再 GET 一次；envelopeUpdatedAt 前进，或出现本壳没有的 id，
-         * 就用新壳重放本批 mutation 与出箱。再 GET 失败则中止 POST，禁止用旧壳覆盖。
-         * 只发生在本来就要上传的这一次 flush，不改 5s 轮询，也不新开监听。
+         * 并发控制在服务端 cas_version 条件更新。成功路径不再为防盖写多做一次 GET。
+         * 只有 HTTP 409 才重新 GET，并重放本批 mutation 与出箱。
+         * 版本冲突、网络失败、响应不明确都不确认出箱。
+         * 同一 id 重试是替换，不累加 amount，也不改 dateKey。
          */
-        if (!getNotFound) {
-          const tRg0 = Date.now();
-          const reGet = await aliyunExpFetchJson(
-            "GET",
-            base + "/smoke/" + encodeURIComponent(docId),
-            null
+        const FORGE_CAS_ATTEMPTS = 4;
+        let casTries = 0;
+        while (casTries < FORGE_CAS_ATTEMPTS) {
+          casTries += 1;
+          env = aliyunForgeRealRebuildFlushEnv(casSourceRaw);
+          let bodyJson = "";
+          try {
+            bodyJson = JSON.stringify({
+              id: docId,
+              payload: env,
+              expectedVersion: casExpected
+            });
+          } catch (_ser) {
+            throw new Error("envelope serialize failed");
+          }
+          payloadKB = Math.round((bodyJson.length / 1024) * 10) / 10;
+          forgeOutboxAckSnap = forgeOutboxSnapshot();
+          const tUp0 = Date.now();
+          const putRes = await aliyunExpFetchJson("POST", base + "/smoke", JSON.parse(bodyJson));
+          const putMs = Date.now() - tUp0;
+          uploadMs += putMs;
+          networkWaitMs += putMs;
+          httpStatus = putRes.status;
+          aliyunForgeRealAppendLog(
+            "flush POST status=" +
+              putRes.status +
+              " uploadMs=" +
+              putMs +
+              " payloadKB=" +
+              payloadKB +
+              " expected=" +
+              casExpected
           );
-          const reGetMs = Date.now() - tRg0;
-          downloadMs += reGetMs;
-          networkWaitMs += reGetMs;
-          if (!(reGet.ok && reGet.data && reGet.data.data)) {
-            throw new Error(
-              "flush re-GET HTTP " +
-                (reGet.status != null ? reGet.status : "?") +
-                " — abort POST to avoid stale Forge overwrite"
-            );
-          }
-          const row2 = reGet.data.data;
-          const attrs2 = row2.attrs || row2;
-          const hasPayload2 =
-            attrs2 &&
-            typeof attrs2 === "object" &&
-            Object.prototype.hasOwnProperty.call(attrs2, "payload");
-          const raw2 = hasPayload2 ? attrs2.payload : attrs2;
-          if (raw2 == null || (typeof raw2 === "string" && !String(raw2).trim())) {
-            throw new Error("flush re-GET payload missing — abort POST");
-          }
-          const probe = aliyunForgeRealParseEnvelope(raw2);
-          const freshAt = Number(probe && probe.envelopeUpdatedAt) || 0;
-          let freshHasNewId = false;
-          const freshItems = (probe && probe.items) || {};
-          const curItems = env.items || {};
-          const freshIds = Object.keys(freshItems);
-          for (let fi = 0; fi < freshIds.length; fi++) {
-            if (!curItems[freshIds[fi]]) {
-              freshHasNewId = true;
-              break;
+          if (putRes.status === 409) {
+            if (casTries >= FORGE_CAS_ATTEMPTS) {
+              throw new Error("Forge CAS conflict — abort without overwrite");
             }
+            const tRg0 = Date.now();
+            const again = await aliyunExpFetchJson(
+              "GET",
+              base + "/smoke/" + encodeURIComponent(docId),
+              null
+            );
+            const againMs = Date.now() - tRg0;
+            downloadMs += againMs;
+            networkWaitMs += againMs;
+            const againMissing =
+              again.status === 404 || (again.data && again.data.error === "not_found");
+            if (againMissing) {
+              casSourceRaw = null;
+              casExpected = 0;
+            } else if (again.ok && again.data && again.data.data) {
+              const rowN = again.data.data;
+              const attrsN = rowN.attrs || rowN;
+              const hasPayloadN =
+                attrsN &&
+                typeof attrsN === "object" &&
+                Object.prototype.hasOwnProperty.call(attrsN, "payload");
+              const rawN = hasPayloadN ? attrsN.payload : attrsN;
+              if (rawN == null || (typeof rawN === "string" && !String(rawN).trim())) {
+                throw new Error("Forge CAS re-GET payload missing — abort without overwrite");
+              }
+              casSourceRaw = rawN;
+              casExpected = aliyunForgeRealReadCasVersion(attrsN);
+            } else {
+              throw new Error(
+                "Forge CAS re-GET HTTP " +
+                  (again.status != null ? again.status : "?") +
+                  " — abort without overwrite"
+              );
+            }
+            aliyunForgeRealAppendLog("flush CAS 409 retry expected=" + casExpected);
+            await aliyunForgeRealSleep(80 * Math.pow(2, casTries - 1));
+            continue;
           }
-          if (freshAt > firstEnvelopeUpdatedAt || freshHasNewId) {
-            env = aliyunForgeRealRebuildFlushEnv(raw2);
-            aliyunForgeRealAppendLog(
-              "flush re-GET newer shell " +
-                firstEnvelopeUpdatedAt +
-                "→" +
-                freshAt +
-                (freshHasNewId ? " +newId" : "") +
-                "；重放 mutation 防盖写"
+          if (!putRes.ok) {
+            throw new Error(
+              "upload HTTP " +
+                putRes.status +
+                " " +
+                (putRes.data && (putRes.data.error || putRes.data.message)
+                  ? putRes.data.error || putRes.data.message
+                  : "")
             );
           }
+          const committed =
+            putRes.data &&
+            putRes.data.committed === true &&
+            Number.isFinite(Number(putRes.data.casVersion));
+          if (committed) {
+            casCommitted = true;
+          } else {
+            /*
+             * 线上 FC 尚未部署条件更新时，成功响应没有 casVersion。
+             * 确认出箱，避免对旧服务反复整包 POST。并发保护要等该 FC 部署后才生效。
+             */
+            casCommitted = false;
+            aliyunForgeRealAppendLog("flush POST ok without casVersion — legacy server, CAS not active");
+          }
+          try {
+            forgeOutboxAckAfterPost(env, forgeOutboxAckSnap);
+          } catch (_ack) {}
+          ok = true;
+          break;
         }
-        env.envelopeUpdatedAt = Date.now();
         mergeMs = Date.now() - tMerge0;
         try {
           if (typeof flowDiagNoteMerge === "function" && mergeMs > 0) flowDiagNoteMerge(mergeMs);
         } catch (_flowMergeNote) {}
-
-        let bodyJson = "";
-        try {
-          bodyJson = JSON.stringify({ id: docId, payload: env });
-        } catch (_ser) {
-          throw new Error("envelope serialize failed");
-        }
-        payloadKB = Math.round((bodyJson.length / 1024) * 10) / 10;
-
-        forgeOutboxAckSnap = forgeOutboxSnapshot();
-        const tUp0 = Date.now();
-        const putRes = await aliyunExpFetchJson("POST", base + "/smoke", JSON.parse(bodyJson));
-        uploadMs = Date.now() - tUp0;
-        networkWaitMs += uploadMs;
-        httpStatus = putRes.status;
-        aliyunForgeRealAppendLog(
-          "flush POST status=" + putRes.status + " uploadMs=" + uploadMs + " payloadKB=" + payloadKB
-        );
-        if (!putRes.ok) {
-          throw new Error(
-            "upload HTTP " +
-              putRes.status +
-              " " +
-              (putRes.data && (putRes.data.error || putRes.data.message)
-                ? putRes.data.error || putRes.data.message
-                : "")
-          );
-        }
-        ok = true;
-        try {
-          forgeOutboxAckAfterPost(env, forgeOutboxAckSnap);
-        } catch (_ack) {}
         try {
           if (typeof aliyunDomainsMetaBumpDomain === "function") {
             await aliyunDomainsMetaBumpDomain("forge");
@@ -145865,6 +145900,7 @@
           downloadMs: downloadMs,
           parseMs: parseMs,
           mergeMs: mergeMs,
+          casCommitted: casCommitted,
           renderMs: 0,
           longTaskOver50: lt.bucket.over50,
           longTaskMaxMs: lt.bucket.maxMs,
@@ -145873,6 +145909,8 @@
           mainThreadWorkMs: Math.max(0, Date.now() - tAll - networkWaitMs),
           error: errMsg || undefined
         });
+        if (ok) aliyunForgeRealCasBackoffMs = 1500;
+        else aliyunForgeRealCasBackoffMs = Math.min(15000, aliyunForgeRealCasBackoffMs * 2);
         if (requeuedAfterFail) {
           if (aliyunForgeRealQueue.length || forgeOutboxHasActionable()) {
             /* 失败后延迟再刷，避免 GET/POST 持续失败时紧循环打穿网络/主线程 */
@@ -145880,7 +145918,7 @@
             aliyunForgeRealFlushTimer = setTimeout(function () {
               aliyunForgeRealFlushTimer = null;
               Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});
-            }, 1500);
+            }, aliyunForgeRealCasBackoffMs);
           }
         } else if (aliyunForgeRealQueue.length) {
           Promise.resolve(flushAliyunForgeRealQueue()).catch(function () {});

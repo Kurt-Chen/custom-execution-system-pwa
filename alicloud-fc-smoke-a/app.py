@@ -25,7 +25,14 @@ if _FLATBUFFER not in sys.path:
     sys.path.insert(0, _FLATBUFFER)
 
 from flask import Flask, request, jsonify
-from tablestore import OTSClient, Row, Condition, OTSServiceError
+from tablestore import (
+    OTSClient,
+    Row,
+    Condition,
+    OTSServiceError,
+    SingleColumnCondition,
+    ComparatorType,
+)
 
 app = Flask(__name__)
 
@@ -339,6 +346,8 @@ def health():
     body = {
         "ok": True,
         "credentials": _cred_snapshot(),
+        # 部署核对：Forge 文档的 POST 已要求 cas_version 条件更新。未部署本文件时线上没有该字段。
+        "forgeCas": True,
     }
     body.update(_endpoint_info_dict())
     return jsonify(body)
@@ -527,17 +536,156 @@ def smoke_selftest():
     return jsonify(report), (200 if report["ok"] else 500)
 
 
-@app.route("/smoke", methods=["POST"])
-def smoke_create():
+FORGE_DOC_PREFIX = "aliyun-forge-real-v1-"
+CAS_VERSION_COLUMN = "cas_version"
+
+
+class CasConflict(Exception):
+    """条件更新未命中。禁止退化为无条件 put_row。"""
+
+
+def _doc_requires_cas(doc_id):
+    return str(doc_id or "").startswith(FORGE_DOC_PREFIX)
+
+
+def _parse_expected_version(body):
+    if not isinstance(body, dict) or "expectedVersion" not in body:
+        return None
+    raw = body.get("expectedVersion")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return False
+    if isinstance(raw, float) and not raw.is_integer():
+        return False
+    version = int(raw)
+    if version < 0:
+        return False
+    return version
+
+
+def _is_condition_fail(err):
+    code = str(getattr(err, "code", "") or "")
+    if code in ("OTSConditionCheckFail", "OTSObjectAlreadyExist"):
+        return True
+    text = str(err)
+    return "OTSConditionCheckFail" in text or "OTSObjectAlreadyExist" in text
+
+
+def _cas_columns(payload_text, new_version):
+    return [
+        ("payload", payload_text),
+        ("updated_at", _now_iso()),
+        ("phase", "A"),
+        (CAS_VERSION_COLUMN, int(new_version)),
+    ]
+
+
+def _column_equals(expected, pass_if_missing):
+    return SingleColumnCondition(
+        CAS_VERSION_COLUMN,
+        int(expected),
+        ComparatorType.EQUAL,
+        pass_if_missing=bool(pass_if_missing),
+    )
+
+
+def _conflict_response():
+    """409 不附带正文。客户端必须重新 GET，不能拿冲突响应覆盖本地合并。"""
+    return jsonify({
+        "ok": False,
+        "error": "conflict",
+        "code": "conflict",
+        "otsEndpointType": OTS_ENDPOINT_TYPE,
+    }), 409
+
+
+def _cas_required_response():
+    return jsonify({
+        "ok": False,
+        "error": "cas_required",
+        "code": "cas_required",
+        "otsEndpointType": OTS_ENDPOINT_TYPE,
+    }), 409
+
+
+def _commit_response(doc_id, cas_version, created):
+    return jsonify({
+        "ok": True,
+        "committed": True,
+        "id": doc_id,
+        "casVersion": int(cas_version),
+        "otsEndpointType": OTS_ENDPOINT_TYPE,
+    }), (201 if created else 200)
+
+
+def _write_cas(client, doc_id, payload_text, expected):
+    """
+    原子条件写入。版本列只由服务端递增，不读取 payload 里的时间戳。
+    expected==0：行不存在则创建为 1；行已存在则仅当 cas_version 缺失或为 0 时写成 1。
+    expected>0：仅当 cas_version 等于 expected 时写成 expected+1。
+    条件失败抛 CasConflict，调用方不得改用 Condition(IGNORE)。
+    """
+    expected = int(expected)
+    new_version = expected + 1
+    cols = _cas_columns(payload_text, new_version)
+    if expected == 0:
+        try:
+            client.put_row(
+                OTS_TABLE,
+                Row([("id", doc_id)], cols),
+                Condition("EXPECT_NOT_EXIST"),
+            )
+            return new_version, True
+        except OTSServiceError as err:
+            if not _is_condition_fail(err):
+                raise
+        try:
+            client.update_row(
+                OTS_TABLE,
+                Row([("id", doc_id)], {"put": cols}),
+                Condition("EXPECT_EXIST", _column_equals(0, True)),
+            )
+            return new_version, False
+        except OTSServiceError as err:
+            if not _is_condition_fail(err):
+                raise
+            raise CasConflict()
     try:
-        body = request.get_json(silent=True) or {}
-        doc_id = str(body.get("id") or ("aliyun-smoke-a-" + uuid.uuid4().hex[:12]))
-        payload = body.get("payload", body)
-        client = get_ots_client()
+        client.update_row(
+            OTS_TABLE,
+            Row([("id", doc_id)], {"put": cols}),
+            Condition("EXPECT_EXIST", _column_equals(expected, False)),
+        )
+        return new_version, False
+    except OTSServiceError as err:
+        if not _is_condition_fail(err):
+            raise
+        raise CasConflict()
+
+
+def _write_smoke_document(doc_id, body):
+    payload = body.get("payload", body) if isinstance(body, dict) else body
+    payload_text = json.dumps(payload, ensure_ascii=False)
+    expected = _parse_expected_version(body if isinstance(body, dict) else {})
+    client = get_ots_client()
+    if expected is False:
+        return jsonify({
+            "ok": False,
+            "error": "bad_expected_version",
+            "code": "bad_expected_version",
+        }), 400
+    if _doc_requires_cas(doc_id):
+        if expected is None:
+            return _cas_required_response()
+        try:
+            version, created = _write_cas(client, doc_id, payload_text, expected)
+        except CasConflict:
+            return _conflict_response()
+        return _commit_response(doc_id, version, created)
+    if expected is None:
         client.put_row(
             OTS_TABLE,
             Row([("id", doc_id)], [
-                ("payload", json.dumps(payload, ensure_ascii=False)),
+                ("payload", payload_text),
                 ("updated_at", _now_iso()),
                 ("phase", "A"),
             ]),
@@ -548,6 +696,19 @@ def smoke_create():
             "id": doc_id,
             "otsEndpointType": OTS_ENDPOINT_TYPE,
         }), 201
+    try:
+        version, created = _write_cas(client, doc_id, payload_text, expected)
+    except CasConflict:
+        return _conflict_response()
+    return _commit_response(doc_id, version, created)
+
+
+@app.route("/smoke", methods=["POST"])
+def smoke_create():
+    try:
+        body = request.get_json(silent=True) or {}
+        doc_id = str(body.get("id") or ("aliyun-smoke-a-" + uuid.uuid4().hex[:12]))
+        return _write_smoke_document(doc_id, body)
     except Exception as e:
         return _error_response(e)
 
@@ -580,6 +741,8 @@ def smoke_get(doc_id):
 def smoke_update(doc_id):
     try:
         body = request.get_json(silent=True) or {}
+        if _doc_requires_cas(doc_id):
+            return _write_smoke_document(doc_id, body)
         payload = body.get("payload", body)
         client = get_ots_client()
         client.update_row(
