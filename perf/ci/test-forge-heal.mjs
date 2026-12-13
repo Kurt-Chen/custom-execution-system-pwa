@@ -617,6 +617,263 @@ const result = await page.evaluate(async () => {
     }).length === 1 &&
     !outboxOf(dup.id);
 
+  const realFetch = aliyunExpFetchJson;
+  try {
+    const todayKey = formatDateInputValue(new Date());
+    const yestKey = formatDateInputValue(new Date(Date.now() - 86400000));
+    const oldKey = formatDateInputValue(new Date(Date.now() - 10 * 86400000));
+    cases.quickCanon = forgeWpCanonicalPrimaryTaskKey("快速凯格尔") === "凯格尔";
+    cases.kegelCanon = forgeWpCanonicalPrimaryTaskKey("kegel") === "凯格尔";
+    cases.quickEnCanon = forgeWpCanonicalPrimaryTaskKey("Quick Kegel") === "凯格尔";
+    cases.slowCanon = forgeWpCanonicalPrimaryTaskKey("慢速凯格尔") === "慢速凯格尔";
+    cases.reverseCanon = forgeWpCanonicalPrimaryTaskKey("反向凯格尔") === "反向凯格尔";
+    cases.sptQuick =
+      forgeWpIsSptExclusiveWeeklyMinName("凯格尔") === true &&
+      forgeWpIsSptExclusiveWeeklyMinName("快速凯格尔") === true;
+    cases.sptSlow = forgeWpIsSptExclusiveWeeklyMinName("慢速凯格尔") === true;
+    cases.sptReverse = forgeWpIsSptExclusiveWeeklyMinName("反向凯格尔") === true;
+    cases.sptNotBody = forgeWpIsSptExclusiveWeeklyMinName("俯卧撑") === false;
+
+    const phonePlank = {
+      id: "phone-plank",
+      text: "【Forge·Body】俯卧撑 · 20",
+      createdAt: 1000,
+      completedAt: 1000,
+      updatedAt: 1000,
+      forgeBodyMeta: { dateKey: todayKey, amount: "20", rowKey: "俯卧撑" }
+    };
+    const tabletQuick = {
+      id: "tablet-quick",
+      text: "【Forge·Body】凯格尔 · 10",
+      createdAt: 2000,
+      completedAt: 2000,
+      updatedAt: 2000,
+      forgeBodyMeta: { dateKey: todayKey, amount: "10", rowKey: "凯格尔" }
+    };
+    const slowNow = {
+      id: "slow-now",
+      text: "【Forge·Body】慢速凯格尔 · 8",
+      createdAt: 3000,
+      completedAt: 3000,
+      updatedAt: 3000,
+      forgeBodyMeta: { dateKey: todayKey, amount: "8", rowKey: "慢速凯格尔" }
+    };
+    const staleShell = {
+      kind: "forge-real-v1",
+      roomId: "",
+      envelopeUpdatedAt: 1000,
+      items: { "phone-plank": phonePlank },
+      tombstones: {},
+      settings: null
+    };
+    const freshShell = {
+      kind: "forge-real-v1",
+      roomId: "",
+      envelopeUpdatedAt: 2000,
+      items: { "phone-plank": phonePlank, "tablet-quick": tabletQuick },
+      tombstones: {},
+      settings: null
+    };
+    let raceGets = 0;
+    let racePosts = 0;
+    let raceBody = null;
+    aliyunExpFetchJson = async function (method, url, body) {
+      const m = String(method || "GET").toUpperCase();
+      const pack = function (status, data) {
+        return { ok: status >= 200 && status < 300, status: status, data: data, bytes: 0, elapsedMs: 0 };
+      };
+      if (m === "GET") {
+        const u = String(url || "");
+        if (u.indexOf("aliyun-meta-") >= 0) return pack(404, { error: "not_found" });
+        raceGets += 1;
+        const payload = raceGets === 1 ? staleShell : freshShell;
+        return pack(200, { data: { attrs: { payload: JSON.parse(JSON.stringify(payload)) } } });
+      }
+      if (body && body.payload && body.payload.kind === "forge-real-v1") {
+        racePosts += 1;
+        raceBody = body;
+      }
+      return pack(200, { ok: true });
+    };
+    state.done = [slowNow];
+    forgeOutboxWrite([]);
+    aliyunForgeRealQueue = [
+      {
+        reason: "checkin-body",
+        mutation: { op: "upsert", id: slowNow.id, item: aliyunForgeRealCloneItemForCloud(slowNow) },
+        queuedAt: Date.now()
+      }
+    ];
+    aliyunForgeRealFlushing = false;
+    await flushAliyunForgeRealQueue();
+    stopTimer();
+    const raced = raceBody && raceBody.payload && raceBody.payload.items;
+    cases.regetRan = raceGets >= 2 && racePosts === 1;
+    cases.regetKeepsQuick =
+      !!(raced && raced["tablet-quick"] && raced["tablet-quick"].forgeBodyMeta.amount === "10");
+    cases.regetKeepsSlow =
+      !!(raced && raced["slow-now"] && raced["slow-now"].forgeBodyMeta.rowKey === "慢速凯格尔");
+    cases.regetKeepsOther =
+      !!(raced && raced["phone-plank"] && raced["phone-plank"].forgeBodyMeta.amount === "20");
+
+    let failGets = 0;
+    let failPosts = 0;
+    aliyunExpFetchJson = async function (method) {
+      const m = String(method || "GET").toUpperCase();
+      const pack = function (status, data) {
+        return { ok: status >= 200 && status < 300, status: status, data: data, bytes: 0, elapsedMs: 0 };
+      };
+      if (m === "GET") {
+        failGets += 1;
+        if (failGets === 1) return pack(200, { data: { attrs: { payload: staleShell } } });
+        return pack(503, { error: "unavailable" });
+      }
+      failPosts += 1;
+      return pack(200, { ok: true });
+    };
+    forgeOutboxWrite([
+      {
+        id: slowNow.id,
+        op: "upsert",
+        versionTs: slowNow.updatedAt,
+        enqueuedAt: Date.now(),
+        reason: "checkin-body",
+        explicit: true
+      }
+    ]);
+    aliyunForgeRealQueue = [
+      {
+        reason: "checkin-body",
+        mutation: { op: "upsert", id: slowNow.id, item: aliyunForgeRealCloneItemForCloud(slowNow) },
+        queuedAt: Date.now()
+      }
+    ];
+    aliyunForgeRealFlushing = false;
+    await flushAliyunForgeRealQueue();
+    stopTimer();
+    cases.regetFailAbortsPost = failGets >= 2 && failPosts === 0;
+    cases.regetFailKeepsOutbox = !!(outboxOf(slowNow.id) && outboxOf(slowNow.id).explicit === true);
+
+    const quickRow = {
+      id: "recon-quick",
+      text: "【Forge·Body】凯格尔 · 10",
+      createdAt: 4000,
+      completedAt: 4000,
+      updatedAt: 4000,
+      forgeBodyMeta: { dateKey: todayKey, amount: "10", rowKey: "凯格尔" }
+    };
+    const slowRow = {
+      id: "recon-slow",
+      text: "【Forge·Body】慢速凯格尔 · 8",
+      createdAt: 4001,
+      completedAt: 4001,
+      updatedAt: 4001,
+      forgeBodyMeta: { dateKey: todayKey, amount: "8", rowKey: "慢速凯格尔" }
+    };
+    const reverseRow = {
+      id: "recon-reverse",
+      text: "【Forge·Body】反向凯格尔 · 2",
+      createdAt: 4002,
+      completedAt: 4002,
+      updatedAt: 4002,
+      forgeBodyMeta: { dateKey: todayKey, amount: "2", rowKey: "反向凯格尔" }
+    };
+    const mindRow = {
+      id: "recon-mind",
+      text: "【Forge·Mind】生理叹息 · 3",
+      createdAt: 4003,
+      completedAt: 4003,
+      updatedAt: 4003,
+      forgeMindMeta: { dateKey: todayKey, minutes: "3", rowKey: "生理叹息" }
+    };
+    const yestBody = {
+      id: "recon-yest",
+      text: "【Forge·Body】俯卧撑 · 15",
+      createdAt: 4004,
+      completedAt: 4004,
+      updatedAt: 4004,
+      forgeBodyMeta: { dateKey: yestKey, amount: "15", rowKey: "俯卧撑" }
+    };
+    const ancientRow = {
+      id: "recon-ancient",
+      text: "【Forge·Body】俯卧撑 · 5",
+      createdAt: 4005,
+      completedAt: 4005,
+      updatedAt: 4005,
+      forgeBodyMeta: { dateKey: oldKey, amount: "5", rowKey: "俯卧撑" }
+    };
+    const deletedRow = {
+      id: "recon-deleted",
+      text: "【Forge·Body】凯格尔 · 1",
+      createdAt: 4006,
+      completedAt: 4006,
+      updatedAt: 4006,
+      forgeBodyMeta: { dateKey: todayKey, amount: "1", rowKey: "凯格尔" }
+    };
+    const keptRow = {
+      id: "recon-kept",
+      text: "【Forge·Body】腹肌轮 · 6",
+      createdAt: 4007,
+      completedAt: 4007,
+      updatedAt: 4007,
+      forgeBodyMeta: { dateKey: todayKey, amount: "6", rowKey: "腹肌轮" }
+    };
+    state.done = [quickRow, slowRow, reverseRow, mindRow, yestBody, ancientRow, deletedRow, keptRow];
+    if (!state.syncTombstones || typeof state.syncTombstones !== "object") state.syncTombstones = {};
+    state.syncTombstones["recon-deleted"] = 9000;
+    forgeOutboxWrite([]);
+    const reconEnv = {
+      kind: "forge-real-v1",
+      envelopeUpdatedAt: 5000,
+      items: { "recon-kept": aliyunForgeRealCloneItemForCloud(keptRow) },
+      tombstones: {},
+      settings: null
+    };
+    const queuedRecon = forgeOutboxReconcileRecentMissing(reconEnv);
+    stopTimer();
+    cases.reconcileQueued =
+      queuedRecon === 5 &&
+      !!(outboxOf("recon-quick") && outboxOf("recon-quick").explicit === false) &&
+      !!(outboxOf("recon-slow") && outboxOf("recon-slow").explicit === false) &&
+      !!(outboxOf("recon-reverse") && outboxOf("recon-reverse").explicit === false) &&
+      !!(outboxOf("recon-mind") && outboxOf("recon-mind").explicit === false) &&
+      !!(outboxOf("recon-yest") && outboxOf("recon-yest").explicit === false);
+    cases.reconcileSkipsOld = !outboxOf("recon-ancient");
+    cases.reconcileSkipsTomb = !outboxOf("recon-deleted");
+    cases.reconcileSkipsPresent = !outboxOf("recon-kept");
+    delete state.syncTombstones["recon-deleted"];
+
+    aliyunExpFetchJson = realFetch;
+    resetCloud();
+    window.__isoForge.docs[docId] = JSON.parse(JSON.stringify(reconEnv));
+    aliyunForgeRealQueue = [];
+    aliyunForgeRealFlushing = false;
+    await flushAliyunForgeRealQueue();
+    stopTimer();
+    const healed = forgeEnv();
+    const healedItems = (healed && healed.items) || {};
+    cases.reconcileUploadsQuick = !!(healedItems["recon-quick"] && healedItems["recon-quick"].forgeBodyMeta.amount === "10");
+    cases.reconcileUploadsSlow = !!(healedItems["recon-slow"] && healedItems["recon-slow"].forgeBodyMeta.amount === "8");
+    cases.reconcileUploadsReverse =
+      !!(healedItems["recon-reverse"] && healedItems["recon-reverse"].forgeBodyMeta.amount === "2");
+    cases.reconcileUploadsMind =
+      !!(healedItems["recon-mind"] && healedItems["recon-mind"].forgeMindMeta.minutes === "3");
+    cases.reconcileUploadsYesterday =
+      !!(healedItems["recon-yest"] && healedItems["recon-yest"].forgeBodyMeta.amount === "15");
+    cases.reconcileKeepsPresent =
+      !!(healedItems["recon-kept"] && healedItems["recon-kept"].forgeBodyMeta.amount === "6");
+    cases.reconcileNoAncient = !healedItems["recon-ancient"];
+    cases.reconcileNoDeleted = !healedItems["recon-deleted"];
+    cases.reconcileAcked = !outboxOf("recon-quick") && !outboxOf("recon-mind");
+  } finally {
+    aliyunExpFetchJson = realFetch;
+    stopTimer();
+    resetCloud();
+    forgeOutboxWrite([]);
+    aliyunForgeRealQueue = [];
+    aliyunForgeRealFlushing = false;
+  }
+
   cases.metaDidNotRunAway = window.__isoForge.metaRunaway !== true;
   cases.primaryOff = isAliyunSyncPrimaryEnabled() === false;
   cases.forgeOn = isAliyunForgeRealSyncEnabled() === true;

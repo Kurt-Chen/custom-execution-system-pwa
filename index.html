@@ -123511,7 +123511,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261212e";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261213a";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -145452,13 +145452,93 @@
       return n;
     }
 
+    /**
+     * 云端信封丢掉的本机 Forge 打卡，只补今天与前两个自然日。
+     * 昨天的慢速凯格尔和今天的快速凯格尔都在这个窗口里；更早的历史不扫、不改主键。
+     * Mind / Body / 性表现走同一份 forge-real 信封（forgeMindMeta 或 forgeBodyMeta），
+     * 计次和分钟都只看这条行还在不在。见墓碑就跳过，explicit:false，不能把已删除的行复活。
+     * 只在 Forge 正文指纹变了的那一次拉取里调用，不进 5s 无变化路径。
+     */
+    const FORGE_RECONCILE_LOOKBACK_DAYS = 2;
+
+    function forgeReconcileRecentDateKeySet() {
+      const set = Object.create(null);
+      const now = new Date();
+      for (let d = 0; d <= FORGE_RECONCILE_LOOKBACK_DAYS; d++) {
+        const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - d, 12, 0, 0, 0);
+        let key = "";
+        try {
+          if (typeof formatDateInputValue === "function") key = formatDateInputValue(dt);
+        } catch (_dk) {}
+        if (!key) {
+          const y = dt.getFullYear();
+          const m = String(dt.getMonth() + 1);
+          const day = String(dt.getDate());
+          key =
+            y +
+            "-" +
+            (m.length < 2 ? "0" + m : m) +
+            "-" +
+            (day.length < 2 ? "0" + day : day);
+        }
+        set[key] = true;
+      }
+      return set;
+    }
+
+    function forgeOutboxReconcileRecentMissing(env) {
+      if (isPerfCiNetworkIsolated() || !isAliyunForgeRealSyncEnabled()) return 0;
+      if (!env || typeof state === "undefined" || !state || !Array.isArray(state.done) || !state.done.length) {
+        return 0;
+      }
+      const recent = forgeReconcileRecentDateKeySet();
+      const remoteItems = env.items || {};
+      const remoteTombs = env.tombstones || {};
+      const localTombs =
+        state.syncTombstones && typeof state.syncTombstones === "object" ? state.syncTombstones : {};
+      let n = 0;
+      for (let i = 0; i < state.done.length; i++) {
+        const item = state.done[i];
+        if (!isAliyunForgeRealItem(item)) continue;
+        const dateKey = aliyunForgeRealItemDateKey(item);
+        if (!recent[dateKey]) continue;
+        const id = item.id != null ? String(item.id) : "";
+        if (!id || remoteTombs[id] || localTombs[id]) continue;
+        const localTs = aliyunForgeRealItemTs(item);
+        const remote = remoteItems[id];
+        if (remote && isAliyunForgeRealItem(remote) && aliyunForgeRealItemTs(remote) >= localTs) continue;
+        const added = forgeOutboxRemember({
+          id: id,
+          op: "upsert",
+          versionTs: localTs,
+          reason: "reconcile-missing",
+          explicit: false
+        });
+        if (!added) continue;
+        n += 1;
+        if (n >= FORGE_OUTBOX_CAP) break;
+      }
+      if (n) {
+        aliyunForgeRealAppendLog("reconcile missing queued=" + n);
+        forgeOutboxKickFlush();
+      }
+      return n;
+    }
+
     /** 兼容旧调用名：不再按「今天」扫 Done，只把出箱并进当前信封。 */
     function aliyunForgeRealAbsorbLocalTodayIntoEnvelope(env, batch) {
       return forgeOutboxApplyPendingToEnvelope(env, batch);
     }
 
     function aliyunForgeRealHealLocalOnlyItemsAfterPull(env) {
-      return forgeOutboxMigrateLegacy20261212(env);
+      let n = 0;
+      try {
+        n += forgeOutboxMigrateLegacy20261212(env) || 0;
+      } catch (_legacyHeal) {}
+      try {
+        n += forgeOutboxReconcileRecentMissing(env) || 0;
+      } catch (_recon) {}
+      return n;
     }
 
     function aliyunForgeRealHealFromPayloadIfNeeded(payloadRaw) {
@@ -145638,8 +145718,21 @@
           );
         }
         parseMs = Date.now() - tParse0;
+        const firstEnvelopeUpdatedAt = Number(env && env.envelopeUpdatedAt) || 0;
 
         const tMerge0 = Date.now();
+        function aliyunForgeRealRebuildFlushEnv(rawPayload) {
+          const next = aliyunForgeRealParseEnvelope(rawPayload);
+          for (let ri = 0; ri < batch.length; ri++) {
+            aliyunForgeRealApplyMutationToEnvelope(next, batch[ri].mutation);
+          }
+          try {
+            forgeOutboxMigrateLegacy20261212(next);
+          } catch (_legacyRebuild) {}
+          aliyunForgeRealAbsorbLocalTodayIntoEnvelope(next, batch);
+          next.roomId = String(cloudSyncRoomId || next.roomId || "");
+          return next;
+        }
         for (let i = 0; i < batch.length; i++) {
           aliyunForgeRealApplyMutationToEnvelope(env, batch[i].mutation);
         }
@@ -145648,6 +145741,63 @@
         } catch (_legacy) {}
         aliyunForgeRealAbsorbLocalTodayIntoEnvelope(env, batch);
         env.roomId = String(cloudSyncRoomId || env.roomId || "");
+        /*
+         * RMW：首 GET 与 POST 之间，另一端可能已经写入快速/慢速/反向凯格尔或其他 Forge 打卡。
+         * 已有文档再 GET 一次；envelopeUpdatedAt 前进，或出现本壳没有的 id，
+         * 就用新壳重放本批 mutation 与出箱。再 GET 失败则中止 POST，禁止用旧壳覆盖。
+         * 只发生在本来就要上传的这一次 flush，不改 5s 轮询，也不新开监听。
+         */
+        if (!getNotFound) {
+          const tRg0 = Date.now();
+          const reGet = await aliyunExpFetchJson(
+            "GET",
+            base + "/smoke/" + encodeURIComponent(docId),
+            null
+          );
+          const reGetMs = Date.now() - tRg0;
+          downloadMs += reGetMs;
+          networkWaitMs += reGetMs;
+          if (!(reGet.ok && reGet.data && reGet.data.data)) {
+            throw new Error(
+              "flush re-GET HTTP " +
+                (reGet.status != null ? reGet.status : "?") +
+                " — abort POST to avoid stale Forge overwrite"
+            );
+          }
+          const row2 = reGet.data.data;
+          const attrs2 = row2.attrs || row2;
+          const hasPayload2 =
+            attrs2 &&
+            typeof attrs2 === "object" &&
+            Object.prototype.hasOwnProperty.call(attrs2, "payload");
+          const raw2 = hasPayload2 ? attrs2.payload : attrs2;
+          if (raw2 == null || (typeof raw2 === "string" && !String(raw2).trim())) {
+            throw new Error("flush re-GET payload missing — abort POST");
+          }
+          const probe = aliyunForgeRealParseEnvelope(raw2);
+          const freshAt = Number(probe && probe.envelopeUpdatedAt) || 0;
+          let freshHasNewId = false;
+          const freshItems = (probe && probe.items) || {};
+          const curItems = env.items || {};
+          const freshIds = Object.keys(freshItems);
+          for (let fi = 0; fi < freshIds.length; fi++) {
+            if (!curItems[freshIds[fi]]) {
+              freshHasNewId = true;
+              break;
+            }
+          }
+          if (freshAt > firstEnvelopeUpdatedAt || freshHasNewId) {
+            env = aliyunForgeRealRebuildFlushEnv(raw2);
+            aliyunForgeRealAppendLog(
+              "flush re-GET newer shell " +
+                firstEnvelopeUpdatedAt +
+                "→" +
+                freshAt +
+                (freshHasNewId ? " +newId" : "") +
+                "；重放 mutation 防盖写"
+            );
+          }
+        }
         env.envelopeUpdatedAt = Date.now();
         mergeMs = Date.now() - tMerge0;
         try {
@@ -241836,8 +241986,8 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           s = m[1];
         }
       }
-      /* 快速凯格尔只改显示名；主键、历史打卡与累计仍是「凯格尔」 */
-      if (s === "快速凯格尔" || s === "kegel") return "凯格尔";
+      /* 快速凯格尔只改显示名；主键、历史打卡与累计仍是「凯格尔」。慢速/反向不并入。 */
+      if (s === "快速凯格尔" || s === "kegel" || s === "quickkegel") return "凯格尔";
       return s;
     }
 
@@ -242862,18 +243012,55 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       return raw;
     }
 
+    /**
+     * 性表现分桶：固定名单，外加 #forgeSptCardBody 里已有的卡片主键。
+     * 新卡片放进性表现面板就会进同一分桶，不必再改同步白名单。
+     * 同步本身不看这份名单：只要带 forgeBodyMeta / forgeMindMeta 就进 forge-real。
+     * 面板还没挂上时不缓存，避免启动早期把空集合冻住。
+     */
+    let forgeSptExclusiveKeySet = null;
+    function getForgeSptExclusiveKeySet() {
+      if (forgeSptExclusiveKeySet) return forgeSptExclusiveKeySet;
+      const set = Object.create(null);
+      function addName(name) {
+        const n = forgeWpNormalizeTaskKey(String(name || "").split("/")[0].trim());
+        if (n) set[n] = true;
+        const canon = forgeWpCanonicalPrimaryTaskKey(name);
+        const cn = forgeWpNormalizeTaskKey(canon);
+        if (cn) set[cn] = true;
+      }
+      for (let i = 0; i < FORGE_WP_SPT_TASK_NAME_EXTRAS.length; i++) addName(FORGE_WP_SPT_TASK_NAME_EXTRAS[i]);
+      let harvested = false;
+      try {
+        const panel = document.getElementById("forgeSptCardBody");
+        if (panel) {
+          const rows = panel.querySelectorAll(".forge-task-row");
+          if (rows.length) {
+            harvested = true;
+            for (let r = 0; r < rows.length; r++) {
+              const raw =
+                typeof forgeWpRowBeforeSlashFromDom === "function"
+                  ? forgeWpRowBeforeSlashFromDom(rows[r])
+                  : "";
+              if (raw) addName(raw);
+            }
+          }
+        }
+      } catch (_sptHarvest) {}
+      if (harvested) forgeSptExclusiveKeySet = set;
+      return set;
+    }
+
     /** 与 Sexual Performance 固定项一致：周最低标准中仅允许 realm=spt（腹肌轮 / 快速·慢速·反向凯格尔 / 边缘控制） */
     function forgeWpIsSptExclusiveWeeklyMinName(nameRaw) {
       const key = forgeWpNormalizeTaskKey(String(nameRaw || "").split("/")[0].trim());
       if (!key) {
         return false;
       }
-      for (let i = 0; i < FORGE_WP_SPT_TASK_NAME_EXTRAS.length; i++) {
-        if (forgeWpNormalizeTaskKey(FORGE_WP_SPT_TASK_NAME_EXTRAS[i]) === key) {
-          return true;
-        }
-      }
-      return false;
+      const set = getForgeSptExclusiveKeySet();
+      if (set[key]) return true;
+      const canon = forgeWpNormalizeTaskKey(forgeWpCanonicalPrimaryTaskKey(nameRaw));
+      return !!(canon && set[canon]);
     }
 
     function ensureForgeWeeklyMinimumsState() {
