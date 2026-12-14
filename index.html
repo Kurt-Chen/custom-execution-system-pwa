@@ -44110,6 +44110,74 @@
       }
     }
 
+    /* 北京时间 05:00–07:59：整条只居中一行 Tabata 提醒。不改边框、背景、圆角、高度。 */
+    .done-toolbar-row .done-manual-input-wrap--done-slogan .done-manual-input-slogan__morning-tabata {
+      display: none;
+    }
+    .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+      > .done-manual-input:placeholder-shown:not(:focus)
+      ~ .done-manual-input-slogan,
+    .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+      > .done-manual-input:placeholder-shown:not(:focus)
+      ~ .done-input-slogan-marquee-overlay {
+      display: none !important;
+    }
+    .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+      > .done-manual-input:placeholder-shown:not(:focus)
+      ~ .done-manual-input-slogan__morning-tabata {
+      position: absolute;
+      inset: 0;
+      z-index: 3;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0 12px;
+      pointer-events: none;
+      overflow: hidden;
+      border-radius: inherit;
+      background: #fff;
+      color: #1e3a8a;
+      font-family: var(--font-sans-zh), system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+      font-style: normal;
+      font-weight: 800;
+      font-size: 22px;
+      letter-spacing: 0;
+      line-height: 1;
+      text-align: center;
+      white-space: nowrap;
+    }
+    @media (min-width: 768px) {
+      .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+        > .done-manual-input:placeholder-shown:not(:focus)
+        ~ .done-manual-input-slogan__morning-tabata {
+        font-size: 24px;
+      }
+    }
+    @media (max-width: 1366px) and (pointer: coarse) {
+      .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+        > .done-manual-input:placeholder-shown:not(:focus)
+        ~ .done-manual-input-slogan__morning-tabata {
+        font-size: 20px;
+      }
+    }
+    @media (max-width: 767px) {
+      .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+        > .done-manual-input:placeholder-shown:not(:focus)
+        ~ .done-manual-input-slogan__morning-tabata {
+        font-size: 17px;
+        padding: 0 8px;
+      }
+    }
+    @media (max-width: 360px) {
+      .done-toolbar-row .done-manual-input-wrap--done-slogan.is-morning-tabata-reminder
+        > .done-manual-input:placeholder-shown:not(:focus)
+        ~ .done-manual-input-slogan__morning-tabata {
+        font-size: 15px;
+      }
+    }
+
     /* Done 输入条跑马灯：:00 播5分钟重启；其余尾号 0 轮流 essay；:25/:55 播 3A+进化公式×2；原三句不滚动 */
     .done-manual-input-wrap--done-slogan.is-input-slogan-marquee-playing {
       overflow: hidden;
@@ -103860,6 +103928,8 @@
                   <span class="done-manual-input-slogan__golden-hour-zh done-manual-input-slogan__golden-hour-zh--hour">小时</span>
                 </span>
               </div>
+              <!-- 北京时间 05:00–07:59 整条替换为这一行；其余时间不显示，原标语 DOM 保留 -->
+              <span class="done-manual-input-slogan__morning-tabata" aria-hidden="true">Tabata 训练 + 洗冷水澡</span>
               <button
                 type="button"
                 id="doneManualTabletAddBtn"
@@ -123511,7 +123581,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261213b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261214a";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -206274,6 +206344,113 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
     }
 
+    /**
+     * 北京时间 05:00–07:59（含 05:00，不含 08:00）：Done 输入条只显示「Tabata 训练 + 洗冷水澡」。
+     * 时区固定 Asia/Shanghai，不看设备本地时区。纯展示：不 saveState、不 render、不改原标语 DOM。
+     * 只在下一个边界（05:00 / 08:00）醒一次；回到前台再校准。
+     */
+    /* @morning-tabata-clock */
+    const DONE_MORNING_TABATA_TZ = "Asia/Shanghai";
+    let doneMorningTabataClockFormatter = null;
+    function getDoneMorningTabataClockFormatter() {
+      if (!doneMorningTabataClockFormatter) {
+        doneMorningTabataClockFormatter = new Intl.DateTimeFormat("en-US", {
+          timeZone: DONE_MORNING_TABATA_TZ,
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hourCycle: "h23"
+        });
+      }
+      return doneMorningTabataClockFormatter;
+    }
+    function readDoneMorningTabataShanghaiHms(date) {
+      const parts = getDoneMorningTabataClockFormatter().formatToParts(date);
+      let hour = 0;
+      let minute = 0;
+      let second = 0;
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        if (part.type === "hour") hour = parseInt(part.value, 10);
+        else if (part.type === "minute") minute = parseInt(part.value, 10);
+        else if (part.type === "second") second = parseInt(part.value, 10);
+      }
+      if (hour === 24) hour = 0;
+      return { hour: hour, minute: minute, second: second };
+    }
+    function isDoneInputMorningTabataWindow(dateOpt) {
+      try {
+        const d = dateOpt instanceof Date ? dateOpt : new Date();
+        const hms = readDoneMorningTabataShanghaiHms(d);
+        return hms.hour >= 5 && hms.hour < 8;
+      } catch (_err) {
+        return false;
+      }
+    }
+    function msUntilDoneMorningTabataBoundary(dateOpt) {
+      const d = dateOpt instanceof Date ? dateOpt : new Date();
+      const hms = readDoneMorningTabataShanghaiHms(d);
+      const msInto =
+        ((hms.hour * 60 + hms.minute) * 60 + hms.second) * 1000 + d.getMilliseconds();
+      const start = 5 * 3600 * 1000;
+      const end = 8 * 3600 * 1000;
+      const day = 24 * 3600 * 1000;
+      let target = start;
+      if (msInto < start) target = start;
+      else if (msInto < end) target = end;
+      else target = day + start;
+      let wait = target - msInto + 40;
+      if (wait < 250) wait = 250;
+      if (wait > day + 1000) wait = 60000;
+      return wait;
+    }
+    /* @morning-tabata-clock-end */
+
+    let doneMorningTabataTimerId = null;
+    function queryDoneMorningTabataHost() {
+      if (typeof queryDoneInputSloganMarqueeHost === "function") {
+        const host = queryDoneInputSloganMarqueeHost();
+        if (host) return host;
+      }
+      return document.querySelector(
+        "#dynamicModule .kinetic-sub-done .done-manual-input-wrap--done-slogan"
+      );
+    }
+    function syncDoneInputMorningTabataReminder(dateOpt) {
+      const host = queryDoneMorningTabataHost();
+      if (!host) return;
+      const show = isDoneInputMorningTabataWindow(dateOpt);
+      const was = host.classList.contains("is-morning-tabata-reminder");
+      if (show === was) return;
+      host.classList.toggle("is-morning-tabata-reminder", show);
+      if (!show && was && typeof fitDoneManualInputSlogan === "function") {
+        fitDoneManualInputSlogan();
+      }
+    }
+    function clearDoneMorningTabataTimer() {
+      if (doneMorningTabataTimerId != null) {
+        window.clearTimeout(doneMorningTabataTimerId);
+        doneMorningTabataTimerId = null;
+      }
+    }
+    function armDoneInputMorningTabataReminder() {
+      syncDoneInputMorningTabataReminder();
+      clearDoneMorningTabataTimer();
+      let wait = 60000;
+      try {
+        wait = msUntilDoneMorningTabataBoundary(new Date());
+      } catch (_err) {
+        wait = 60000;
+      }
+      doneMorningTabataTimerId = window.setTimeout(armDoneInputMorningTabataReminder, wait);
+    }
+    armDoneInputMorningTabataReminder();
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible") armDoneInputMorningTabataReminder();
+    });
+    window.addEventListener("pageshow", armDoneInputMorningTabataReminder);
+    window.addEventListener("pagehide", clearDoneMorningTabataTimer);
+
     function fitDoneManualInputSlogan() {
       /* 非 Done 可见：不读 layout，避免 Closed cold 等路径白付 forced sync layout */
       if (!shouldFitDoneManualInputSloganNow()) return;
@@ -206281,6 +206458,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         "#dynamicModule .kinetic-sub-done .done-manual-input-wrap--done-slogan"
       );
       if (!wrap) return;
+      if (wrap.classList.contains("is-morning-tabata-reminder")) return;
       if (wrap.classList.contains("is-hourly-creativity-reminder")) {
         fitDoneInputHourlyCreativityReminder();
         return;
