@@ -12,7 +12,7 @@ export const CURRENT_HABIT_PROBE_KEYS = [
   "weightAndBodyFat",
   "drinkWater",
   "dailyAtLeastOnePhoto",
-  "fiveSecondRule"
+  "highFiveHabit"
 ];
 
 /**

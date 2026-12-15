@@ -606,7 +606,7 @@ async function main() {
           let n = 0;
           /* 索引通过 getHabitDoneRowsForDay 命中；无独立 query API */
           if (typeof getHabitDoneRowsForDay === "function") {
-            const keys = ["earlyWake", "mauiHabit", "tabata", "coldShower", "weightAndBodyFat", "drinkWater", "dailyAtLeastOnePhoto", "fiveSecondRule"];
+            const keys = ["earlyWake", "mauiHabit", "tabata", "coldShower", "weightAndBodyFat", "drinkWater", "dailyAtLeastOnePhoto", "highFiveHabit"];
             for (let i = 0; i < 40; i++) {
               getHabitDoneRowsForDay(keys[i % keys.length], "2099-01-01");
               n++;
