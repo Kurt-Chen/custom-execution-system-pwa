@@ -67806,22 +67806,22 @@
     }
 
     @media (min-width: 768px) {
-      /* 平板/电脑：归档与管理压到 28px / 14px / 500，间距 8px。高度低于分类行，垂直居中，不撑高所在排。手机整组隐藏。 */
+      /* 平板/电脑：归档与管理 24px / 13px / 500，左右 8px，间距 6px。低于分类行，与所在行垂直居中，不撑高。手机整组隐藏。 */
       #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions {
-        gap: 8px;
-        height: 28px;
-        max-height: 28px;
+        gap: 6px;
+        height: 24px;
+        max-height: 24px;
         align-self: center;
       }
 
       #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-archive-manage-btn,
       #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-category-tab--archive {
         box-sizing: border-box;
-        height: 28px;
-        min-height: 28px !important;
-        max-height: 28px;
+        height: 24px;
+        min-height: 24px !important;
+        max-height: 24px;
         padding: 0 8px !important;
-        font-size: 14px !important;
+        font-size: 13px !important;
         font-weight: 500 !important;
         font-family: inherit;
         line-height: 1 !important;
@@ -70156,7 +70156,7 @@
       }
     }
 
-    /* 归档 / 管理（含取消）：同一胶囊。≤767 整组隐藏；≥768 为 28px / 14px / 500 */
+    /* 归档 / 管理（含取消）：同一胶囊。≤767 整组隐藏；≥768 为 24px / 13px / 500 */
     #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-archive-manage-btn,
     #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-category-tab--archive {
       border-radius: 999px;
@@ -124125,7 +124125,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261215g";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261215h";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -238060,7 +238060,6 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
      * 只改这组的 marginRight，不重排分类、不触发 render。
      */
     let habitArchiveAlignRaf = 0;
-    let habitArchiveAlignSkipWidth = -1;
     function scheduleAlignHabitArchiveActions() {
       if (habitArchiveAlignRaf) return;
       habitArchiveAlignRaf = requestAnimationFrame(function () {
@@ -238069,7 +238068,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       });
     }
 
-    function alignHabitArchiveActionsToPrevRow(pass) {
+    function alignHabitArchiveActionsToPrevRow() {
       const strip = document.getElementById("habitCategoryTabStrip");
       if (!strip) return;
       const actions = strip.querySelector(":scope > .habit-archive-actions");
@@ -238084,46 +238083,42 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         if (el !== actions && el.classList && el.classList.contains("habit-category-tab")) tabs.push(el);
       }
       if (!tabs.length) return;
-      if ((pass || 0) === 0 && strip.offsetWidth === habitArchiveAlignSkipWidth) return;
       const actionsRect = actions.getBoundingClientRect();
-      const actionTop = actionsRect.top;
-      let prevTop = -1;
+      /* 按钮矮于分类胶囊，垂直居中后顶边会低于同一排。用中线区分上一排，避免把「沟通·影响」当成锚点。 */
+      const actionMid = (actionsRect.top + actionsRect.bottom) / 2;
+      const rowGap = Math.max(8, actionsRect.height * 0.6);
+      const tabRects = [];
+      let prevMid = -Infinity;
       for (let i = 0; i < tabs.length; i++) {
-        const top = tabs[i].getBoundingClientRect().top;
-        if (top < actionTop - 1 && top > prevTop) prevTop = top;
+        const rect = tabs[i].getBoundingClientRect();
+        const mid = (rect.top + rect.bottom) / 2;
+        tabRects.push({ rect: rect, mid: mid });
+        if (mid < actionMid - rowGap && mid > prevMid) prevMid = mid;
       }
-      if (prevTop < 0) {
+      if (!isFinite(prevMid)) {
         if (actions.style.marginRight) actions.style.marginRight = "";
         return;
       }
       let anchorRight = -Infinity;
-      for (let i = 0; i < tabs.length; i++) {
-        const rect = tabs[i].getBoundingClientRect();
-        if (Math.abs(rect.top - prevTop) > 3) continue;
-        if (rect.right > anchorRight) anchorRight = rect.right;
+      for (let i = 0; i < tabRects.length; i++) {
+        if (Math.abs(tabRects[i].mid - prevMid) > 4) continue;
+        if (tabRects[i].rect.right > anchorRight) anchorRight = tabRects[i].rect.right;
       }
       if (!isFinite(anchorRight)) return;
       const stripRect = strip.getBoundingClientRect();
       /* html{zoom} 放大的是视口坐标；margin 仍是 CSS 像素，用容器宽比还原。 */
       const zoom = strip.offsetWidth > 0 ? stripRect.width / strip.offsetWidth : 1;
       const deltaCss = (actionsRect.right - anchorRight) / (zoom || 1);
-      if (Math.abs(deltaCss) <= 0.4) return;
+      if (Math.abs(deltaCss) <= 0.35) return;
       const current = parseFloat(actions.style.marginRight) || 0;
-      const marginRight = Math.max(0, Math.round((current + deltaCss) * 100) / 100);
+      /* 只吃掉本行剩余空隙，避免 margin 把这组挤到下一行后再被撤销。 */
+      const autoLeft = parseFloat(window.getComputedStyle(actions).marginLeft) || 0;
+      let marginRight = Math.max(0, Math.round((current + deltaCss) * 100) / 100);
+      const maxRight = Math.max(0, current + autoLeft);
+      if (marginRight > maxRight) marginRight = Math.round(maxRight * 100) / 100;
       const next = marginRight ? marginRight + "px" : "0px";
       if (actions.style.marginRight === next) return;
       actions.style.marginRight = next;
-      if ((pass || 0) >= 1) return;
-      requestAnimationFrame(function () {
-        const topAfter = actions.getBoundingClientRect().top;
-        if (Math.abs(topAfter - actionTop) > 4) {
-          actions.style.marginRight = current ? current + "px" : "";
-          habitArchiveAlignSkipWidth = strip.offsetWidth;
-          return;
-        }
-        habitArchiveAlignSkipWidth = -1;
-        alignHabitArchiveActionsToPrevRow(1);
-      });
     }
 
     let activeHabitDesktopCategory = "focus";
