@@ -67445,7 +67445,7 @@
       box-shadow: none;
     }
 
-    /* 归档 + 管理：分类条内最后一组，margin-left:auto 靠右；窄屏整组换行仍右对齐 */
+    /* 归档 + 管理：分类条内最后一组，margin-left:auto 靠右。右缘由脚本对齐上一排最右分类，避免贴到容器右缘而超出该列。 */
     #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions {
       display: flex;
       flex-wrap: nowrap;
@@ -67806,9 +67806,38 @@
     }
 
     @media (min-width: 768px) {
-      /* 平板/电脑：归档与管理同一字号与胶囊高度（手机整组隐藏，不走这里） */
+      /* 平板/电脑：归档与管理压到 28px / 14px / 500，间距 8px。高度低于分类行，垂直居中，不撑高所在排。手机整组隐藏。 */
+      #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions {
+        gap: 8px;
+        height: 28px;
+        max-height: 28px;
+        align-self: center;
+      }
+
       #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-archive-manage-btn,
-      #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-category-tab--archive,
+      #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-category-tab--archive {
+        box-sizing: border-box;
+        height: 28px;
+        min-height: 28px !important;
+        max-height: 28px;
+        padding: 0 8px !important;
+        font-size: 14px !important;
+        font-weight: 500 !important;
+        font-family: inherit;
+        line-height: 1 !important;
+        border-radius: 999px;
+        border-width: 1px;
+        border-style: solid;
+      }
+
+      #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-archive-manage-btn,
+      #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-category-tab--archive:not(.is-active) {
+        color: #16a34a;
+        background: #ffffff;
+        border-color: rgba(22, 163, 74, 0.42);
+        box-shadow: none;
+      }
+
       #habitRoutineModule #habitHabitsBundle .habit-archive-restore-btn {
         min-height: 32px;
         height: 32px;
@@ -70127,12 +70156,12 @@
       }
     }
 
-    /* 归档 / 管理（含取消）：同一胶囊几何。≤767 整组已隐藏；≥768 由上方媒体查询抬到 32px / 13px */
+    /* 归档 / 管理（含取消）：同一胶囊。≤767 整组隐藏；≥768 为 28px / 14px / 500 */
     #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-archive-manage-btn,
     #habitRoutineModule #habitHabitsBundle > .habit-category-tab-strip > .habit-archive-actions > .habit-category-tab--archive {
       border-radius: 999px;
       font-family: inherit;
-      font-weight: 700;
+      font-weight: 500;
       line-height: 1;
     }
 
@@ -124096,7 +124125,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261215f";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261215g";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -237403,6 +237432,19 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     function initHabitArchiveUi() {
       if (document.body.dataset.habitArchiveUiBound === "1") return;
       document.body.dataset.habitArchiveUiBound = "1";
+      const archiveStrip = document.getElementById("habitCategoryTabStrip");
+      if (archiveStrip && typeof ResizeObserver === "function") {
+        const archiveAlignObserver = new ResizeObserver(function () {
+          scheduleAlignHabitArchiveActions();
+        });
+        archiveAlignObserver.observe(archiveStrip);
+      }
+      if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === "function") {
+        document.fonts.ready.then(function () {
+          scheduleAlignHabitArchiveActions();
+        });
+      }
+      scheduleAlignHabitArchiveActions();
       const manageBtn = document.getElementById("habitArchiveManageBtn");
       if (manageBtn) {
         manageBtn.addEventListener("click", function (ev) {
@@ -238009,6 +238051,78 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
             tabBtn.classList.remove("habit-category-tab--red-rose-pending");
           }
         }
+      });
+      scheduleAlignHabitArchiveActions();
+    }
+
+    /**
+     * 归档/管理与上一排最右分类垂直对齐：右缘重合，本行内垂直居中。
+     * 只改这组的 marginRight，不重排分类、不触发 render。
+     */
+    let habitArchiveAlignRaf = 0;
+    let habitArchiveAlignSkipWidth = -1;
+    function scheduleAlignHabitArchiveActions() {
+      if (habitArchiveAlignRaf) return;
+      habitArchiveAlignRaf = requestAnimationFrame(function () {
+        habitArchiveAlignRaf = 0;
+        alignHabitArchiveActionsToPrevRow();
+      });
+    }
+
+    function alignHabitArchiveActionsToPrevRow(pass) {
+      const strip = document.getElementById("habitCategoryTabStrip");
+      if (!strip) return;
+      const actions = strip.querySelector(":scope > .habit-archive-actions");
+      if (!actions) return;
+      if (window.getComputedStyle(actions).display === "none") {
+        if (actions.style.marginRight) actions.style.marginRight = "";
+        return;
+      }
+      const tabs = [];
+      for (let i = 0; i < strip.children.length; i++) {
+        const el = strip.children[i];
+        if (el !== actions && el.classList && el.classList.contains("habit-category-tab")) tabs.push(el);
+      }
+      if (!tabs.length) return;
+      if ((pass || 0) === 0 && strip.offsetWidth === habitArchiveAlignSkipWidth) return;
+      const actionsRect = actions.getBoundingClientRect();
+      const actionTop = actionsRect.top;
+      let prevTop = -1;
+      for (let i = 0; i < tabs.length; i++) {
+        const top = tabs[i].getBoundingClientRect().top;
+        if (top < actionTop - 1 && top > prevTop) prevTop = top;
+      }
+      if (prevTop < 0) {
+        if (actions.style.marginRight) actions.style.marginRight = "";
+        return;
+      }
+      let anchorRight = -Infinity;
+      for (let i = 0; i < tabs.length; i++) {
+        const rect = tabs[i].getBoundingClientRect();
+        if (Math.abs(rect.top - prevTop) > 3) continue;
+        if (rect.right > anchorRight) anchorRight = rect.right;
+      }
+      if (!isFinite(anchorRight)) return;
+      const stripRect = strip.getBoundingClientRect();
+      /* html{zoom} 放大的是视口坐标；margin 仍是 CSS 像素，用容器宽比还原。 */
+      const zoom = strip.offsetWidth > 0 ? stripRect.width / strip.offsetWidth : 1;
+      const deltaCss = (actionsRect.right - anchorRight) / (zoom || 1);
+      if (Math.abs(deltaCss) <= 0.4) return;
+      const current = parseFloat(actions.style.marginRight) || 0;
+      const marginRight = Math.max(0, Math.round((current + deltaCss) * 100) / 100);
+      const next = marginRight ? marginRight + "px" : "0px";
+      if (actions.style.marginRight === next) return;
+      actions.style.marginRight = next;
+      if ((pass || 0) >= 1) return;
+      requestAnimationFrame(function () {
+        const topAfter = actions.getBoundingClientRect().top;
+        if (Math.abs(topAfter - actionTop) > 4) {
+          actions.style.marginRight = current ? current + "px" : "";
+          habitArchiveAlignSkipWidth = strip.offsetWidth;
+          return;
+        }
+        habitArchiveAlignSkipWidth = -1;
+        alignHabitArchiveActionsToPrevRow(1);
       });
     }
 
