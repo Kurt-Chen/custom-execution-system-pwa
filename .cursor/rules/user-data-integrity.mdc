@@ -1,0 +1,45 @@
+---
+description: 用户数据完整性。最新有效修改优先，禁止按字数或示例文案覆盖用户原文。
+alwaysApply: true
+---
+
+# 用户数据完整性
+
+适用端别：Desktop / Mobile / Both。个人目标的原文细节另见 `personal-goals-verbatim.mdc`。
+
+## 永久原则
+
+1. **用户最新有效修改优先。** 同一字段冲突只认该字段的保存时间（`updatedAt` 或等价修订戳）。较新的原文胜出，即使更短、更少。
+2. **尊重主动删除和清空。** 用户删掉或清空的内容必须能压过对端旧文案。用墓碑、`cleared` 或带保存时间的空值，禁止因为对端「还有字」就把删除写回来。
+3. **禁止示例数据覆盖真实数据。** 空数据保持为空。初始化、迁移、渲染、启动、同步和恢复都不得填入示例句、默认愿望或占位文案。
+4. **禁止未经授权改写用户原文。** 不做润色、替换、删减、摘要、同义改写或关键词过滤，也不要把某一句「正确文本」写死在代码里。
+5. **多设备必须收敛到同一次最新修改。** 禁止「无时间戳时永远留本机」或「谁字多谁赢」这种会来回覆盖的规则。旧数据没有保存时间时，只允许在不改写原文的前提下补时间戳，不能借此挑选更长的句子。
+6. 以上原则对后续开发永久有效。已知仍按字数或丰富度决定输赢的位置，在单独修复前禁止再扩大。
+
+## 禁止用作优先级的信号
+
+禁止用下面这些决定用户原文谁覆盖谁：
+
+- 字符串长度、`title` / `remark` / `why` / 姓名的字数
+- `aliyunGoalsRealSlotContentScore` 一类内容分
+- `habitCheckinUserInputRichness` 把「字段更多」当成用户原文更新
+- 重复行去重时用「标签更长」丢掉用户较短的那条
+
+打卡次数、金额、批次的数值大小是另一套「不要丢真实打卡」规则，不能拿来覆盖用户写下的句子。
+
+## 已知尚未改的字数合并（禁止扩写，修复须另案）
+
+| 位置 | 函数 | 后果 |
+|---|---|---|
+| `index.html` Goals 字符串表 | `aliyunGoalsRealMergeStringMap` | `moneyGoalLabels`、`goalWhys` 较长者胜出；清空键后对端旧字符串会写回 |
+| `index.html` 4000 周 | `aliyunGoalsRealMergeLife4000` | 姓名、生日、农历文本按长度取舍 |
+| `index.html` 习惯 meta | `mergeHabitMetaForSync` | `remarkSnapshot` 取较长 |
+| `index.html` 习惯打卡 | `mergeHabitCheckinCheckedSidesKeepingAllPunches`、`mergeHabitCheckinValueForSync` | `remark` 取较长，较新的短备注也会被旧长备注盖回 |
+
+年岁目标槽位已改为 `updatedAt`（`aliyunGoalsRealPickAgeGoalSlot`）。不要把上表的字数规则搬回去。
+
+## 改动边界
+
+- 不批量改写用户已经保存在本机或云端的原文。
+- 修复上述合并前先出方案。未获确认时，不改这些函数的业务模块。
+- 不为此增加定时器、轮询或额外全量 `render()`。

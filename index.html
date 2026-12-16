@@ -124207,7 +124207,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261216b";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261216c";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -154639,6 +154639,41 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return n;
     }
 
+    function ageGoalSlotSyncUpdatedAt(slot) {
+      if (!slot || typeof slot !== "object" || Array.isArray(slot)) return 0;
+      const n = Number(slot.updatedAt);
+      return n > 0 && n === n ? n : 0;
+    }
+
+    /**
+     * 年岁目标槽位合并：按保存时间，禁止按字数。
+     * 更短的新目标不得被更长的旧文案盖回。双方都没有时间戳时保留本机原文。
+     */
+    function aliyunGoalsRealPickAgeGoalSlot(ls, rs) {
+      const lScore = aliyunGoalsRealSlotContentScore(ls);
+      const rScore = aliyunGoalsRealSlotContentScore(rs);
+      if (lScore === 0 && rScore === 0) {
+        return ls != null ? ls : rs != null ? rs : "";
+      }
+      if (lScore === 0) return rs;
+      if (rScore === 0) return ls;
+      const lt = ageGoalSlotSyncUpdatedAt(ls);
+      const rt = ageGoalSlotSyncUpdatedAt(rs);
+      if (lt > 0 || rt > 0) return lt >= rt ? ls : rs;
+      if (
+        typeof ageGoalSlotFingerprint === "function" &&
+        ageGoalSlotFingerprint(ls) === ageGoalSlotFingerprint(rs)
+      ) {
+        return ls;
+      }
+      if (typeof normalizeAgeGoalSlot === "function") {
+        const sealed = normalizeAgeGoalSlot(ls);
+        sealed.updatedAt = Date.now();
+        return sealed;
+      }
+      return ls;
+    }
+
     function aliyunGoalsRealMergeAgeGoals(loc, rem) {
       const a = loc && typeof loc === "object" ? loc : {};
       const b = rem && typeof rem === "object" ? rem : {};
@@ -154674,15 +154709,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ) {
             rs = "";
           }
-          const lScore = aliyunGoalsRealSlotContentScore(ls);
-          const rScore = aliyunGoalsRealSlotContentScore(rs);
-          if (lScore === 0 && rScore === 0) {
-            slots.push(ls != null ? ls : rs != null ? rs : "");
-          } else if (lScore >= rScore) {
-            slots.push(ls);
-          } else {
-            slots.push(rs);
-          }
+          slots.push(aliyunGoalsRealPickAgeGoalSlot(ls, rs));
         }
         out[k] = slots;
       });
@@ -178914,35 +178941,6 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     }
 
     const AGE_GOAL_SLOT_COUNT = 5;
-    const DEFAULT_AGE_40_GOALS = [
-      "净值达到300万",
-      "体脂率降到22%以下",
-      "去做「隐适美」",
-      "还清妈妈的14万借款"
-    ];
-    /** 年岁 40 ·「去做隐适美」默认 My Whys（存储格式 1、…） */
-    const DEFAULT_AGE_40_INVISALIGN_WHY = [
-      "修正过去的遗憾，拥有更自然、更协调的笑容。",
-      "提升自信，让自己敢笑、敢表达、敢社交。",
-      "改善牙齿健康与咬合，降低长期牙周和清洁问题。",
-      "塑造更好的第一印象，为事业、人际关系和恋爱加分。",
-      "这是一项受益几十年的长期投资，而不是一次性的消费。"
-    ]
-      .map(function (text, i) {
-        return String(i + 1) + "、" + text;
-      })
-      .join("\n");
-    const LEGACY_DEFAULT_AGE_40_GOALS = DEFAULT_AGE_40_GOALS.slice(0, 3);
-
-    function defaultAge40GoalSlot(index) {
-      const title = DEFAULT_AGE_40_GOALS[index] || "";
-      const slot = normalizeAgeGoalSlot(title);
-      if (isAgeGoalInvisalignTitle(title)) {
-        slot.why = DEFAULT_AGE_40_INVISALIGN_WHY;
-      }
-      return slot;
-    }
-
     const AGE_40_GOAL_VIEW_ICONS = [
       { symbol: "📈", bg: "#ede9fe", color: "#5b21b6" },
       { symbol: "🔥", bg: "#dcfce7", color: "#15803d" },
@@ -178958,13 +178956,16 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
 
     function normalizeAgeGoalSlot(raw) {
       if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-        return {
+        const slot = {
           title: String(raw.title != null ? raw.title : "").trim(),
           detail: String(raw.detail != null ? raw.detail : "").trim(),
           why: String(raw.why != null ? raw.why : "").trim(),
           giveUp: String(raw.giveUp != null ? raw.giveUp : "").trim(),
           cost: String(raw.cost != null ? raw.cost : "").trim()
         };
+        const ts = Number(raw.updatedAt);
+        if (ts > 0 && ts === ts) slot.updatedAt = ts;
+        return slot;
       }
       return {
         title: String(raw != null ? raw : "").trim(),
@@ -178990,6 +178991,19 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const o = normalizeAgeGoalSlot(slot);
       if (!ageGoalSlotHasAnyContent(o)) return "";
       return [o.title, o.detail, o.why, o.giveUp, o.cost].join("\u0001");
+    }
+
+    /** 仅在正文变化时写下保存时间。原文不变就不改 updatedAt，也不改标题。 */
+    function withAgeGoalSlotEditStamp(prevRaw, nextRaw) {
+      const next = normalizeAgeGoalSlot(nextRaw);
+      const prev = normalizeAgeGoalSlot(prevRaw);
+      if (ageGoalSlotFingerprint(next) === ageGoalSlotFingerprint(prev)) {
+        const ts = Number(prevRaw && typeof prevRaw === "object" ? prevRaw.updatedAt : 0);
+        if (ts > 0 && ts === ts) next.updatedAt = ts;
+        return next;
+      }
+      next.updatedAt = Date.now();
+      return next;
     }
 
     function readAgeGoalSlotDeletes(bag) {
@@ -179170,66 +179184,12 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
     }
 
-    /** 若「去做隐适美」槽位尚无 Why，写入默认五条 */
-    function isAgeGoalInvisalignTitle(title) {
-      return String(title || "").indexOf("隐适美") !== -1;
-    }
-
-    function ensureDefaultInvisalignAgeGoalWhy(slots) {
-      let changed = false;
-      (slots || []).forEach(function (s, i) {
-        const slot = normalizeAgeGoalSlot(s);
-        if (isAgeGoalInvisalignTitle(slot.title) && !String(slot.why || "").trim()) {
-          slot.why = DEFAULT_AGE_40_INVISALIGN_WHY;
-          slots[i] = slot;
-          changed = true;
-        }
-      });
-      return changed;
-    }
-
+    /**
+     * 不再把示例年岁目标或默认 Why 写入 state。
+     * 空年岁保持为空。已有用户原文不在这里改写。
+     */
     function ensureDefaultAge40Goals() {
-      const key = "40";
-      if (!state.ageGoals || typeof state.ageGoals !== "object") {
-        state.ageGoals = {};
-      }
-      let arr = state.ageGoals[key];
-      if (!Array.isArray(arr)) {
-        if (age40HasActiveSlotDelete()) return false;
-        state.ageGoals[key] = DEFAULT_AGE_40_GOALS.map(function (_t, i) {
-          return defaultAge40GoalSlot(i);
-        });
-        return true;
-      }
-      const padded = arr.slice(0, AGE_GOAL_SLOT_COUNT).map(normalizeAgeGoalSlot);
-      while (padded.length < AGE_GOAL_SLOT_COUNT) padded.push(normalizeAgeGoalSlot(""));
-      if (padded.every((s) => !ageGoalSlotHasAnyContent(s))) {
-        if (age40HasActiveSlotDelete()) {
-          state.ageGoals[key] = padded;
-          return false;
-        }
-        state.ageGoals[key] = DEFAULT_AGE_40_GOALS.map(function (_t, i) {
-          return defaultAge40GoalSlot(i);
-        });
-        return true;
-      }
-      let migrated = false;
-      if (!ageGoalSlotHasAnyContent(padded[3])) {
-        const first3Titles = padded.slice(0, 3).map(ageGoalTitle);
-        const matchesLegacyDefaults = LEGACY_DEFAULT_AGE_40_GOALS.every((t, i) => first3Titles[i] === t);
-        if (matchesLegacyDefaults) {
-          const legacySlot3 = normalizeAgeGoalSlot(DEFAULT_AGE_40_GOALS[3]);
-          if (!age40SlotDeleteMatches(3, legacySlot3)) {
-            padded[3] = legacySlot3;
-            migrated = true;
-          }
-        }
-      }
-      if (ensureDefaultInvisalignAgeGoalWhy(padded)) {
-        migrated = true;
-      }
-      state.ageGoals[key] = padded;
-      return migrated;
+      return false;
     }
 
     function getAgeGoalTargets(age) {
@@ -179265,7 +179225,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           const costTa = wrap.querySelector(".age-goal-field-cost");
           if (!titleInp && !detailTa && !giveTa && !costTa) return;
           const prevWhy = getAgeGoalSlotWhyText(age, si);
-          arr[si] = normalizeAgeGoalSlot({
+          arr[si] = withAgeGoalSlotEditStamp(arr[si], {
             title: titleInp ? titleInp.value : "",
             detail: detailTa ? detailTa.value : "",
             why: prevWhy,
@@ -179286,6 +179246,10 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       state.ageGoalsEditSlots = {};
       saveState();
       exitAgeGoalsEditMode(false);
+      blurAgeGoalEditorIfFocused();
+      try {
+        renderTodayPlanCurrentAgeGoals();
+      } catch (_leftAfterCommit) {}
       render();
     }
 
@@ -179294,6 +179258,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       ageGoalsEditFocusAge = null;
       ageGoalsEditFocusSlot = null;
       if (doRender) render();
+    }
+
+    function blurAgeGoalEditorIfFocused() {
+      const ae = document.activeElement;
+      if (!ae || !ae.classList || !ae.classList.contains("age-goal-input")) return;
+      try {
+        ae.blur();
+      } catch (_blurAgeGoal) {}
     }
 
     function saveSingleAgeGoalSlot(age, slotIdx) {
@@ -179313,7 +179285,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const arr = getAgeGoalTargets(age).slice();
       /* Why 仅经查看态 WHY → 面板编辑，保存目标时保留槽位 why */
       const prevWhy = getAgeGoalSlotWhyText(age, slotIdx);
-      arr[slotIdx] = normalizeAgeGoalSlot({
+      arr[slotIdx] = withAgeGoalSlotEditStamp(arr[slotIdx], {
         title: titleInp ? titleInp.value : "",
         detail: detailTa ? detailTa.value : "",
         why: prevWhy,
@@ -179328,8 +179300,12 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       noteAgeGoalDeletesAfterEdit(beforeAgeGoals);
       saveState();
       closeAllAgeGoalViewMenus();
-      /* 单条保存后回到彩色胶囊展示态 */
+      /* 单条保存后回到彩色胶囊展示态。先刷左侧，避免焦点仍在输入框时 render 被推迟。 */
       exitAgeGoalsEditMode(false);
+      blurAgeGoalEditorIfFocused();
+      try {
+        renderTodayPlanCurrentAgeGoals();
+      } catch (_leftAfterSlotSave) {}
       render();
     }
 
@@ -180449,7 +180425,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       obs.observe(host);
     }
 
-    /** 执行意图第五组：最近一个生日尚未到达的年岁。不写 state，不新定时器。 */
+    /** 执行意图第五组：只读 state.ageGoals[该年岁] 的 title。不写 state，不新定时器，不回退到示例文案。 */
     function renderTodayPlanCurrentAgeGoals() {
       const host = document.getElementById("todayPlanCurrentAgeGoals");
       if (!host || typeof state === "undefined" || !state) return;
