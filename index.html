@@ -94033,13 +94033,22 @@
       align-self: center;
     }
 
-    .age-goal-slot-save-btn {
-      padding: 5px 12px;
-      font-size: 12px;
-      font-weight: 600;
-      border-radius: 8px;
-      white-space: nowrap;
-      -webkit-tap-highlight-color: transparent;
+    /* 编辑行把原蓝色保存按钮的位置让给目标文本；只锁本条，配色仍走胶囊变量 */
+    #myGoalsModule .age-goal-edit-row > .age-goal-view-row-main {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    #myGoalsModule .age-goal-input.age-goal-view-text[readonly] {
+      cursor: default;
+      caret-color: transparent;
+      color: var(--age-goal-title-fg, #1e3a8a);
+      -webkit-text-fill-color: var(--age-goal-title-fg, #1e3a8a);
+      background: var(
+        --age-goal-title-bg,
+        linear-gradient(180deg, #eff6ff 0%, #dbeafe 42%, #bfdbfe 78%, #93c5fd 100%)
+      );
+      opacity: 1;
     }
 
     /* 编辑标题输入：与展示态同尺寸胶囊；仅补 input 重置 */
@@ -94306,6 +94315,27 @@
 
     #myGoalsModule .age-goal-view-menu-item--danger {
       color: #b91c1c;
+    }
+
+    #myGoalsModule .age-goal-view-menu-item:disabled {
+      color: #94a3b8;
+      cursor: default;
+      background: transparent;
+    }
+
+    #myGoalsModule .age-goal-view-menu-item:disabled:hover {
+      background: transparent;
+    }
+
+    .age-goal-saved-flash {
+      flex: 0 0 auto;
+      align-self: center;
+      margin-left: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      color: #15803d;
+      white-space: nowrap;
     }
 
     .age-goal-inputs {
@@ -124207,7 +124237,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261216d";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261216e";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -127631,6 +127661,8 @@
     /** Closed List 当日条目拖拽：{ dragId } */
     /** 年岁目标：仅内存编辑态；默认 false=彩色胶囊展示（双端共用，勿桌面常驻表单） */
     let ageGoalsEditMode = false;
+    /** 正在单独编辑的年岁行。键为 age:slot。只挡住全量 render，不把整岁切成表单。 */
+    let ageGoalOpenRows = Object.create(null);
     /** 进入编辑时聚焦的年岁；null 表示所有已展开年岁都进表单（仅「添加」无槽位时） */
     let ageGoalsEditFocusAge = null;
     /** 进入编辑后要聚焦的槽位下标（可选） */
@@ -154670,6 +154702,10 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
      * 更短的新目标不得被更长的旧文案盖回。双方都没有时间戳时保留本机原文。
      */
     function aliyunGoalsRealPickAgeGoalSlot(ls, rs) {
+      const lt = ageGoalSlotSyncUpdatedAt(ls);
+      const rt = ageGoalSlotSyncUpdatedAt(rs);
+      /* 有保存时间时先比时间，空值也算有效修改，避免清空被更长的旧文案写回 */
+      if (lt > 0 || rt > 0) return lt >= rt ? (ls != null ? ls : "") : (rs != null ? rs : "");
       const lScore = aliyunGoalsRealSlotContentScore(ls);
       const rScore = aliyunGoalsRealSlotContentScore(rs);
       if (lScore === 0 && rScore === 0) {
@@ -154677,9 +154713,6 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
       if (lScore === 0) return rs;
       if (rScore === 0) return ls;
-      const lt = ageGoalSlotSyncUpdatedAt(ls);
-      const rt = ageGoalSlotSyncUpdatedAt(rs);
-      if (lt > 0 || rt > 0) return lt >= rt ? ls : rs;
       if (
         typeof ageGoalSlotFingerprint === "function" &&
         ageGoalSlotFingerprint(ls) === ageGoalSlotFingerprint(rs)
@@ -154922,6 +154955,10 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
 
     function aliyunGoalsRealApplySliceToState(slice) {
       if (!slice || typeof slice !== "object") return false;
+      /* 落盘前再跟当前内存按槽位时间合并，避免较早的快照盖住刚保存的其它行 */
+      if (slice.ageGoals && state && state.ageGoals && typeof aliyunGoalsRealMergeAgeGoals === "function") {
+        slice.ageGoals = aliyunGoalsRealMergeAgeGoals(state.ageGoals, slice.ageGoals);
+      }
       const before = aliyunGoalsRealSliceFingerprint(aliyunGoalsRealCloneSliceFromState());
       const afterFp = aliyunGoalsRealSliceFingerprint(slice);
       if (before === afterFp) return false;
@@ -155098,6 +155135,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         const tMerge0 = Date.now();
         const localSlice = aliyunGoalsRealCloneSliceFromState();
         const mergedSlice = aliyunGoalsRealBuildMergedSlice(localSlice, remoteEnv);
+        if (mergedSlice && state && state.ageGoals && typeof aliyunGoalsRealMergeAgeGoals === "function") {
+          mergedSlice.ageGoals = aliyunGoalsRealMergeAgeGoals(state.ageGoals, mergedSlice.ageGoals);
+        }
         const env = aliyunGoalsRealEmptyEnvelope();
         env.roomId = String(cloudSyncRoomId || env.roomId || "");
         env.envelopeUpdatedAt = Date.now();
@@ -179351,11 +179391,11 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (!Number.isInteger(slotNum) || slotNum < 0 || slotNum >= AGE_GOAL_SLOT_COUNT) {
           throw new Error("目标位置无效");
         }
-        if (ageGoalsEditMode) captureAgeGoalEditDraftsFromDom();
         const arr = getAgeGoalTargets(ageNum).slice();
         const prev = normalizeAgeGoalSlot(arr[slotNum]);
         if (!ageGoalSlotHasAnyContent(prev)) {
-          window.alert("删除失败：这条目标已经是空的。");
+          removeAgeGoalRowDom(ageNum, slotNum);
+          forgetAgeGoalRowOpen(ageNum, slotNum);
           return;
         }
         rememberAgeGoalSlotDelete(ageNum, slotNum, prev);
@@ -179363,15 +179403,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (!state.ageGoals || typeof state.ageGoals !== "object") state.ageGoals = {};
         state.ageGoals[String(ageNum)] = arr;
         saveState();
-        if (ageGoalsEditMode) {
-          blankAgeGoalEditSlotDom(ageNum, slotNum);
-          refreshAgeGoalsCountdownWhileEditing(ageNum, Math.max(0, slotNum - 1));
-        } else {
-          renderAgeGoalsCountdown({ force: true });
-          try {
-            render();
-          } catch (_renderAfterDelete) {}
-        }
+        removeAgeGoalRowDom(ageNum, slotNum);
+        forgetAgeGoalRowOpen(ageNum, slotNum);
         try {
           renderTodayPlanCurrentAgeGoals();
         } catch (_carouselAfterDelete) {}
@@ -179435,21 +179468,11 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     }
 
     function commitAgeGoalsFromInputs() {
-      if (!ageGoalsCountdownList) return;
-      const beforeAgeGoals = snapshotAgeGoalsForDeleteDiff();
-      captureAgeGoalEditDraftsFromDom();
-      noteAgeGoalDeletesAfterEdit(beforeAgeGoals);
-      state.ageGoalsEditSlots = {};
-      saveState();
-      exitAgeGoalsEditMode(false);
-      blurAgeGoalEditorIfFocused();
-      try {
-        renderTodayPlanCurrentAgeGoals();
-      } catch (_leftAfterCommit) {}
-      render();
+      /* 禁止整组覆盖保存。各行只通过本行「保存」写入。 */
+      return false;
     }
 
-    function exitAgeGoalsEditMode(doRender) {
+        function exitAgeGoalsEditMode(doRender) {
       ageGoalsEditMode = false;
       ageGoalsEditFocusAge = null;
       ageGoalsEditFocusSlot = null;
@@ -179464,45 +179487,480 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       } catch (_blurAgeGoal) {}
     }
 
-    function saveSingleAgeGoalSlot(age, slotIdx) {
-      const ageStr = String(age);
+    function focusAgeGoalTitleInput(inp) {
+      if (!inp || typeof inp.focus !== "function") return;
+      try {
+        inp.focus();
+      } catch (_focusAgeGoal) {}
+      const text = String(inp.value || "");
+      if (!text.trim()) {
+        try {
+          if (typeof inp.select === "function") inp.select();
+        } catch (_selectEmpty) {}
+        return;
+      }
+      const end = text.length;
+      try {
+        if (typeof inp.setSelectionRange === "function") inp.setSelectionRange(end, end);
+      } catch (_caret) {}
+    }
+
+    /** 只解锁当前槽。其它已保存槽保持只读，避免误改。不整表重绘。 */
+    function unlockAgeGoalSlotForEdit(age, slotIdx, input) {
+      ageGoalsEditMode = true;
+      const ageNum = Number(age);
+      const slotNum = Number(slotIdx);
+      if (ageNum === ageNum) ageGoalsEditFocusAge = ageNum;
+      if (slotNum === slotNum) ageGoalsEditFocusSlot = slotNum;
+      if (ageGoalsCountdownList) {
+        const det = ageGoalsCountdownList.querySelector(
+          'details.age-goal-item[data-age="' + String(age) + '"]'
+        );
+        if (det) {
+          det.querySelectorAll(".age-goal-edit-slot").forEach(function (wrap) {
+            const si = Number(wrap.dataset.slot);
+            const locked = si !== slotNum;
+            if (!locked) {
+              wrap.querySelectorAll("input, textarea").forEach(function (el) {
+                el.readOnly = false;
+              });
+              const saveBtn = wrap.querySelector(".age-goal-menu-save");
+              if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.setAttribute("aria-disabled", "false");
+              }
+            }
+          });
+        }
+      }
+      focusAgeGoalTitleInput(input);
+    }
+
+    let ageGoalSaveTapKey = "";
+    let ageGoalSaveTapUntil = 0;
+    function saveAgeGoalSlotFromMenu(age, slotIdx, ev) {
+      if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      const key = String(age) + ":" + String(slotIdx);
+      const now = Date.now();
+      if (ageGoalSaveTapKey === key && now < ageGoalSaveTapUntil) return;
+      ageGoalSaveTapKey = key;
+      ageGoalSaveTapUntil = now + 500;
+      if (!saveSingleAgeGoalSlot(age, slotIdx)) ageGoalSaveTapUntil = 0;
+    }
+
+    let ageGoalSavedFlashTimer = 0;
+    function flashAgeGoalSaved(age, slotIdx) {
+      if (!ageGoalsCountdownList || age == null || age === "") return;
+      let host = null;
+      if (slotIdx != null && slotIdx !== "") {
+        host = ageGoalsCountdownList.querySelector(
+          'details.age-goal-item[data-age="' +
+            String(age) +
+            '"] [data-goal-slot="' +
+            String(slotIdx) +
+            '"]'
+        );
+      }
+      if (!host) {
+        host = ageGoalsCountdownList.querySelector(
+          'details.age-goal-item[data-age="' + String(age) + '"] .age-goal-summary'
+        );
+      }
+      if (!host) return;
+      const old = host.querySelector(".age-goal-saved-flash");
+      if (old) old.remove();
+      const flash = document.createElement("span");
+      flash.className = "age-goal-saved-flash";
+      flash.textContent = "已保存";
+      host.appendChild(flash);
+      if (ageGoalSavedFlashTimer) clearTimeout(ageGoalSavedFlashTimer);
+      ageGoalSavedFlashTimer = setTimeout(function () {
+        ageGoalSavedFlashTimer = 0;
+        if (flash.parentNode) flash.remove();
+      }, 1200);
+    }
+
+    function ageGoalRowKey(age, slotIdx) {
+      return String(age) + ":" + String(slotIdx);
+    }
+
+    function forgetAgeGoalRowOpen(age, slotIdx) {
+      delete ageGoalOpenRows[ageGoalRowKey(age, slotIdx)];
+      if (!Object.keys(ageGoalOpenRows).length) ageGoalsEditMode = false;
+    }
+
+    function findAgeGoalSlotHost(age, slotIdx) {
+      if (!ageGoalsCountdownList) return null;
+      const det = ageGoalsCountdownList.querySelector(
+        'details.age-goal-item[data-age="' + String(age) + '"]'
+      );
+      if (!det) return null;
+      return (
+        det.querySelector('.age-goal-edit-slot[data-slot="' + String(slotIdx) + '"]') ||
+        det.querySelector('li.age-goal-view-row[data-goal-slot="' + String(slotIdx) + '"]')
+      );
+    }
+
+    function setAgeGoalRowSaveEnabled(row, enabled) {
+      if (!row) return;
+      row.querySelectorAll(".age-goal-view-menu-item").forEach(function (btn) {
+        if (btn.textContent !== "保存") return;
+        btn.disabled = !enabled;
+        btn.classList.add("age-goal-menu-save");
+        btn.setAttribute("aria-disabled", enabled ? "false" : "true");
+        btn.title = enabled ? "保存本条目标" : "进入编辑后才能保存";
+      });
+    }
+
+    function ensureAgeGoalEditExtra(row, age, slotIdx, slot) {
+      const main = row.querySelector(".age-goal-view-row-main");
+      if (!main) return;
+      let extra = main.querySelector(".age-goal-edit-extra");
+      if (!extra) {
+        extra = document.createElement("details");
+        extra.className = "age-goal-edit-extra";
+        extra.hidden = true;
+        extra.open = true;
+        const extraSum = document.createElement("summary");
+        extraSum.textContent = "详细描述 / 放弃什么 / 代价";
+        extra.appendChild(extraSum);
+        function makeField(labelText, className, value, placeholder) {
+          const wrap = document.createElement("div");
+          wrap.className = "age-goal-field-row";
+          const lb = document.createElement("label");
+          lb.className = "age-goal-field-label";
+          lb.textContent = labelText;
+          const ta = document.createElement("textarea");
+          ta.className = className + " age-goal-field-textarea";
+          ta.rows = 3;
+          ta.spellcheck = true;
+          ta.placeholder = placeholder;
+          ta.value = value || "";
+          wrap.appendChild(lb);
+          wrap.appendChild(ta);
+          extra.appendChild(wrap);
+        }
+        makeField("详细描述", "age-goal-field-detail", slot.detail, "写下你对这条目标的展开说明…");
+        makeField("需要放弃什么", "age-goal-field-giveup", slot.giveUp, "为了达成目标，你愿意舍弃什么？");
+        makeField("需要付出什么代价", "age-goal-field-cost", slot.cost, "时间、金钱、精力或其他代价…");
+        main.appendChild(extra);
+      }
+      extra.querySelectorAll("textarea").forEach(function (ta) {
+        ta.readOnly = false;
+      });
+      const viewExtra = main.querySelector(".age-goal-view-extra");
+      if (viewExtra) viewExtra.hidden = true;
+      if (row.dataset.ageExtraWired === "1") return;
+      row.dataset.ageExtraWired = "1";
+      const whyBtn = row.querySelector(".goal-whys-toggle");
+      const shell = row.closest(".age-goal-view-row-shell") || row;
+      if (!whyBtn) return;
+      whyBtn.addEventListener("click", function () {
+        requestAnimationFrame(function () {
+          const key = whyBtn.getAttribute("data-goal-whys-key") || "";
+          const panel = key
+            ? shell.querySelector('.goal-whys-panel[data-goal-whys-key="' + key + '"]')
+            : null;
+          const open = !!(panel && !panel.hidden);
+          const live = row.querySelector(".age-goal-edit-extra");
+          if (!live) return;
+          live.hidden = !open;
+          if (open) live.open = true;
+        });
+      });
+    }
+
+    function rebuildAgeGoalViewExtra(row, slot) {
+      const main = row.querySelector(".age-goal-view-row-main");
+      if (!main) return;
+      const edit = main.querySelector(".age-goal-edit-extra");
+      if (edit) edit.remove();
+      const old = main.querySelector(".age-goal-view-extra");
+      if (old) old.remove();
+      if (!slot.detail && !slot.giveUp && !slot.cost) return;
+      const extraDet = document.createElement("details");
+      extraDet.className = "age-goal-view-extra";
+      const extraSum = document.createElement("summary");
+      extraSum.className = "age-goal-view-extra-summary";
+      extraSum.textContent = "详细说明";
+      extraDet.appendChild(extraSum);
+      const extraBody = document.createElement("div");
+      extraBody.className = "age-goal-view-extra-body";
+      function appendExtraBlock(label, val) {
+        const v = String(val || "").trim();
+        if (!v) return;
+        const block = document.createElement("div");
+        block.className = "age-goal-view-extra-block";
+        const lb = document.createElement("div");
+        lb.className = "age-goal-view-extra-label";
+        lb.textContent = label;
+        const valEl = document.createElement("div");
+        valEl.className = "age-goal-view-extra-value";
+        valEl.textContent = v;
+        block.appendChild(lb);
+        block.appendChild(valEl);
+        extraBody.appendChild(block);
+      }
+      appendExtraBlock("详细描述", slot.detail);
+      appendExtraBlock("需要放弃什么", slot.giveUp);
+      appendExtraBlock("需要付出什么代价", slot.cost);
+      extraDet.appendChild(extraBody);
+      main.appendChild(extraDet);
+    }
+
+    function buildAgeGoalRowMenu(age, slotIdx) {
+      const menuWrap = document.createElement("div");
+      menuWrap.className = "age-goal-view-menu";
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "age-goal-view-menu-btn";
+      trigger.textContent = "\u22EF";
+      trigger.setAttribute("aria-label", "更多操作");
+      trigger.setAttribute("aria-haspopup", "true");
+      trigger.setAttribute("aria-expanded", "false");
+      trigger.setAttribute("title", "编辑 / 保存 / 删除");
+      const panel = document.createElement("div");
+      panel.className = "age-goal-view-menu-panel";
+      panel.hidden = true;
+      panel.setAttribute("role", "menu");
+      function item(text, className) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "age-goal-view-menu-item" + (className ? " " + className : "");
+        btn.textContent = text;
+        btn.setAttribute("role", "menuitem");
+        return btn;
+      }
+      const menuEdit = item("编辑", "");
+      menuEdit.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeAllAgeGoalViewMenus();
+        beginAgeGoalRowEdit(age, slotIdx);
+      });
+      const menuSave = item("保存", "age-goal-menu-save");
+      menuSave.disabled = true;
+      menuSave.setAttribute("aria-disabled", "true");
+      menuSave.title = "进入编辑后才能保存";
+      menuSave.addEventListener("pointerdown", function (ev) {
+        if (menuSave.disabled) return;
+        saveAgeGoalSlotFromMenu(age, slotIdx, ev);
+      });
+      menuSave.addEventListener("click", function (ev) {
+        if (menuSave.disabled) return;
+        saveAgeGoalSlotFromMenu(age, slotIdx, ev);
+      });
+      const menuDel = item("删除", "age-goal-view-menu-item--danger");
+      menuDel.addEventListener("pointerdown", function (ev) {
+        deleteAgeGoalSlot(age, slotIdx, ev);
+      });
+      menuDel.addEventListener("click", function (ev) {
+        deleteAgeGoalSlot(age, slotIdx, ev);
+      });
+      panel.appendChild(menuEdit);
+      panel.appendChild(menuSave);
+      panel.appendChild(menuDel);
+      trigger.addEventListener("click", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!panel.hidden) {
+          panel.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+          return;
+        }
+        closeAllAgeGoalViewMenus();
+        closeAllMoneyGoalViewMenus();
+        panel.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+      });
+      menuWrap.appendChild(trigger);
+      menuWrap.appendChild(panel);
+      return menuWrap;
+    }
+
+    function mountAgeGoalBlankRow(det, age, slotIdx) {
+      let ul = det.querySelector(":scope > .age-goal-view-list");
+      if (!ul) {
+        const empty = det.querySelector(":scope > .age-goal-empty");
+        if (empty) empty.remove();
+        ul = document.createElement("ul");
+        ul.className = "age-goal-view-list";
+        const addBtn = det.querySelector(":scope > .age-goal-add-btn");
+        if (addBtn) det.insertBefore(ul, addBtn);
+        else det.appendChild(ul);
+      }
+      const found = ul.querySelector('li.age-goal-view-row[data-goal-slot="' + String(slotIdx) + '"]');
+      if (found) return found;
+      const shell = document.createElement("div");
+      shell.className = "age-goal-view-row-shell";
+      const li = document.createElement("li");
+      li.className = "age-goal-view-row";
+      li.dataset.goalSlot = String(slotIdx);
+      const main = document.createElement("div");
+      main.className = "age-goal-view-row-main";
+      const toneIdx = ((Number(age) - 40) * 3 + Number(slotIdx)) % 6;
+      const span = document.createElement("span");
+      span.className = "age-goal-view-text age-goal-view-text--tone-" + String(toneIdx < 0 ? 0 : toneIdx);
+      span.textContent = "";
+      main.appendChild(span);
+      li.appendChild(main);
+      const menu = buildAgeGoalRowMenu(age, slotIdx);
+      li.appendChild(menu);
+      shell.appendChild(li);
+      attachGoalWhysToggle(li, shell, "age:" + age + ":" + slotIdx, menu, {
+        get: function () {
+          return getAgeGoalSlotWhyText(age, slotIdx);
+        },
+        set: function (t) {
+          setAgeGoalSlotWhyText(age, slotIdx, t);
+        }
+      });
+      ul.appendChild(shell);
+      return li;
+    }
+
+    function promoteAgeGoalRowEditor(row, age, slotIdx) {
+      const slot = normalizeAgeGoalSlot(getAgeGoalTargets(age)[slotIdx]);
+      let input = row.querySelector(".age-goal-input");
+      if (!input) {
+        const span = row.querySelector(".age-goal-view-text");
+        input = document.createElement("input");
+        input.type = "text";
+        input.id = "age-goal-title-" + age + "-" + slotIdx;
+        const tone = span && span.className ? span.className : "age-goal-view-text";
+        input.className = tone.indexOf("age-goal-input") >= 0 ? tone : "age-goal-input " + tone;
+        input.placeholder = "一句话目标…";
+        input.autocomplete = "off";
+        input.setAttribute("aria-label", "目标 " + String(Number(slotIdx) + 1) + " 一句话");
+        input.value = slot.title;
+        if (span) span.replaceWith(input);
+        else {
+          const main = row.querySelector(".age-goal-view-row-main");
+          if (main) main.insertBefore(input, main.firstChild);
+          else row.appendChild(input);
+        }
+      } else if (!String(input.value || "").trim() && slot.title) {
+        input.value = slot.title;
+      }
+      input.readOnly = false;
+      ensureAgeGoalEditExtra(row, age, slotIdx, slot);
+      setAgeGoalRowSaveEnabled(row, true);
+      focusAgeGoalTitleInput(input);
+    }
+
+    /** 只解锁当前行。其它行的输入、只读态和修改时间都不动。 */
+    function beginAgeGoalRowEdit(age, slotIdx) {
+      const ageNum = Number(age);
+      const slotNum = Number(slotIdx);
+      if (!Number.isInteger(ageNum) || ageNum < 40 || ageNum > 60) return;
+      if (!Number.isInteger(slotNum) || slotNum < 0 || slotNum >= AGE_GOAL_SLOT_COUNT) return;
+      if (myGoalsModule && myGoalsModule.classList.contains("module-collapsed")) {
+        myGoalsModule.classList.remove("module-collapsed");
+        if (toggleMyGoalsModuleBtn) setDisclosureToggleState(toggleMyGoalsModuleBtn, true);
+      }
+      if (ageGoalsSection && ageGoalsSection.classList.contains("collapsed")) {
+        ageGoalsSection.classList.remove("collapsed");
+        if (toggleAgeGoalsBtn) setDisclosureToggleState(toggleAgeGoalsBtn, true);
+      }
       if (!ageGoalsCountdownList) return;
       const det = ageGoalsCountdownList.querySelector(
-        'details.age-goal-item[data-age="' + ageStr + '"]'
+        'details.age-goal-item[data-age="' + String(ageNum) + '"]'
       );
       if (!det) return;
-      const wrap = det.querySelector('.age-goal-edit-slot[data-slot="' + slotIdx + '"]');
-      if (!wrap) return;
-      const titleInp = wrap.querySelector(".age-goal-input");
-      const detailTa = wrap.querySelector(".age-goal-field-detail");
-      const giveTa = wrap.querySelector(".age-goal-field-giveup");
-      const costTa = wrap.querySelector(".age-goal-field-cost");
-      const beforeAgeGoals = snapshotAgeGoalsForDeleteDiff();
-      const arr = getAgeGoalTargets(age).slice();
-      /* Why 仅经查看态 WHY → 面板编辑，保存目标时保留槽位 why */
-      const prevWhy = getAgeGoalSlotWhyText(age, slotIdx);
-      arr[slotIdx] = withAgeGoalSlotEditStamp(arr[slotIdx], {
-        title: titleInp ? titleInp.value : "",
-        detail: detailTa ? detailTa.value : "",
-        why: prevWhy,
-        giveUp: giveTa ? giveTa.value : "",
-        cost: costTa ? costTa.value : ""
-      });
-      /* 先收其它槽位草稿，再强制写入本条（避免只存一条丢其它未点保存的输入） */
-      captureAgeGoalEditDraftsFromDom();
-      const merged = getAgeGoalTargets(age).slice();
-      merged[slotIdx] = arr[slotIdx];
-      state.ageGoals[ageStr] = merged;
-      noteAgeGoalDeletesAfterEdit(beforeAgeGoals);
-      saveState();
+      det.open = true;
+      let row = det.querySelector('li.age-goal-view-row[data-goal-slot="' + String(slotNum) + '"]');
+      if (!row) row = mountAgeGoalBlankRow(det, ageNum, slotNum);
+      if (!row) return;
+      promoteAgeGoalRowEditor(row, ageNum, slotNum);
+      ageGoalOpenRows[ageGoalRowKey(ageNum, slotNum)] = true;
+      ageGoalsEditMode = true;
       closeAllAgeGoalViewMenus();
-      /* 单条保存后回到彩色胶囊展示态。先刷左侧，避免焦点仍在输入框时 render 被推迟。 */
-      exitAgeGoalsEditMode(false);
-      blurAgeGoalEditorIfFocused();
+    }
+
+    function restoreAgeGoalRowReadonly(age, slotIdx) {
+      const row = findAgeGoalSlotHost(age, slotIdx);
+      if (!row) return;
+      const slot = normalizeAgeGoalSlot(getAgeGoalTargets(age)[slotIdx]);
+      if (!ageGoalSlotHasAnyContent(slot)) {
+        removeAgeGoalRowDom(age, slotIdx);
+        return;
+      }
+      const input = row.querySelector(".age-goal-input");
+      if (input) {
+        const span = document.createElement("span");
+        let tone = String(input.className || "").replace(/\bage-goal-input\b/g, "").replace(/\s+/g, " ").trim();
+        if (!tone) tone = "age-goal-view-text";
+        span.className = tone;
+        span.innerHTML = wrapAgeGoalTitleEmphasis(slot.title);
+        input.replaceWith(span);
+      }
+      rebuildAgeGoalViewExtra(row, slot);
+      setAgeGoalRowSaveEnabled(row, false);
+    }
+
+    function removeAgeGoalRowDom(age, slotIdx) {
+      if (!ageGoalsCountdownList) return;
+      const det = ageGoalsCountdownList.querySelector(
+        'details.age-goal-item[data-age="' + String(age) + '"]'
+      );
+      const host = findAgeGoalSlotHost(age, slotIdx);
+      if (host) {
+        const shell = host.closest(".age-goal-view-row-shell");
+        if (shell) shell.remove();
+        else host.remove();
+      }
+      if (!det) return;
+      if (det.querySelector("li.age-goal-view-row") || det.querySelector(".age-goal-empty")) return;
+      const empty = document.createElement("p");
+      empty.className = "age-goal-empty";
+      empty.textContent = "暂无目标";
+      const ul = det.querySelector(":scope > .age-goal-view-list");
+      if (ul && !ul.children.length) ul.remove();
+      const addBtn = det.querySelector(":scope > .age-goal-add-btn");
+      if (addBtn) det.insertBefore(empty, addBtn);
+      else det.appendChild(empty);
+    }
+
+    function saveSingleAgeGoalSlot(age, slotIdx) {
+      const ageStr = String(age);
+      const host = findAgeGoalSlotHost(age, slotIdx);
+      if (!host) return false;
+      const titleInp = host.querySelector(".age-goal-input");
+      const detailTa = host.querySelector(".age-goal-field-detail");
+      const giveTa = host.querySelector(".age-goal-field-giveup");
+      const costTa = host.querySelector(".age-goal-field-cost");
+      if (!titleInp && !detailTa && !giveTa && !costTa) return false;
+      try {
+        const beforeAgeGoals = snapshotAgeGoalsForDeleteDiff();
+        const arr = getAgeGoalTargets(age).slice();
+        const prev = normalizeAgeGoalSlot(arr[slotIdx]);
+        const prevWhy = getAgeGoalSlotWhyText(age, slotIdx);
+        arr[slotIdx] = withAgeGoalSlotEditStamp(prev, {
+          title: titleInp ? titleInp.value : prev.title,
+          detail: detailTa ? detailTa.value : prev.detail,
+          why: prevWhy,
+          giveUp: giveTa ? giveTa.value : prev.giveUp,
+          cost: costTa ? costTa.value : prev.cost
+        });
+        if (!state.ageGoals || typeof state.ageGoals !== "object") state.ageGoals = {};
+        state.ageGoals[ageStr] = arr;
+        noteAgeGoalDeletesAfterEdit(beforeAgeGoals);
+        saveState();
+      } catch (err) {
+        console.warn("[年岁目标] 保存失败，编辑内容仍留在输入框", err);
+        return false;
+      }
+      closeAllAgeGoalViewMenus();
+      restoreAgeGoalRowReadonly(age, slotIdx);
+      forgetAgeGoalRowOpen(age, slotIdx);
       try {
         renderTodayPlanCurrentAgeGoals();
       } catch (_leftAfterSlotSave) {}
-      render();
+      flashAgeGoalSaved(age, slotIdx);
+      return true;
     }
 
     function getAgeEditSlotCount(age, targets) {
@@ -179522,7 +179980,6 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
      * 「+ 添加目标」若调 render() 则槽位数已写入但 DOM 永不更新。
      */
     function refreshAgeGoalsCountdownWhileEditing(focusAge, focusSlot) {
-      captureAgeGoalEditDraftsFromDom();
       if (focusAge != null && focusAge !== "") {
         const n = Number(focusAge);
         if (n === n) ageGoalsEditFocusAge = n;
@@ -179542,58 +179999,21 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (ageGoalsEditFocusSlot == null) return;
         const inps = det.querySelectorAll(".age-goal-input");
         const inp = inps[ageGoalsEditFocusSlot];
-        if (inp && inp.focus) {
-          inp.focus();
-          if (inp.select && !String(inp.value || "").trim()) inp.select();
-        }
+        focusAgeGoalTitleInput(inp);
       });
     }
 
     /**
-     * 进入年岁目标编辑态。可选 age/slot：只对该年岁渲染表单并聚焦对应输入；
-     * 其它年岁仍保持胶囊展示，避免 40–60 岁全部建表单导致卡顿。
+     * 进入某一行的编辑。只解锁这一行，不重绘其它行。
      */
     function enterAgeGoalsEditMode(ageOpt, slotOpt) {
-      ageGoalsEditMode = true;
       const ageNum = ageOpt == null || ageOpt === "" ? NaN : Number(ageOpt);
       const slotNum = slotOpt == null || slotOpt === "" ? NaN : Number(slotOpt);
-      ageGoalsEditFocusAge = ageNum === ageNum ? ageNum : null;
-      ageGoalsEditFocusSlot = slotNum === slotNum ? slotNum : null;
-      if (myGoalsModule && myGoalsModule.classList.contains("module-collapsed")) {
-        myGoalsModule.classList.remove("module-collapsed");
-        if (toggleMyGoalsModuleBtn) setDisclosureToggleState(toggleMyGoalsModuleBtn, true);
-      }
-      if (ageGoalsSection && ageGoalsSection.classList.contains("collapsed")) {
-        ageGoalsSection.classList.remove("collapsed");
-        if (toggleAgeGoalsBtn) setDisclosureToggleState(toggleAgeGoalsBtn, true);
-      }
-      renderAgeGoalsCountdown({ force: true });
-      requestAnimationFrame(function () {
-        requestAnimationFrame(function () {
-          if (ageGoalsEditFocusAge != null && ageGoalsCountdownList) {
-            const det = ageGoalsCountdownList.querySelector(
-              'details.age-goal-item[data-age="' + String(ageGoalsEditFocusAge) + '"]'
-            );
-            if (det) {
-              det.open = true;
-              if (ageGoalsEditFocusSlot != null) {
-                const inps = det.querySelectorAll(".age-goal-input");
-                const inp = inps[ageGoalsEditFocusSlot];
-                if (inp && inp.focus) {
-                  inp.focus();
-                  if (inp.select) inp.select();
-                }
-              }
-            }
-          }
-          if (ageGoalsSection && typeof ageGoalsSection.scrollIntoView === "function") {
-            ageGoalsSection.scrollIntoView({ block: "nearest", behavior: "smooth" });
-          }
-        });
-      });
+      if (ageNum !== ageNum || slotNum !== slotNum) return;
+      beginAgeGoalRowEdit(ageNum, slotNum);
     }
 
-    /**
+        /**
      * Goals 农历倒计时 memo（仅加速相同输入的重复计算；不改公式）。
      * - getLunarParts：按公历 YYYY-MM-DD
      * - findGregorian…：按「农历年|月|日|闰」完整生日签名
@@ -180834,10 +181254,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         item.dataset.age = String(age);
         applyAgeGoalCapsuleTheme(item, age);
         /* 仅聚焦年岁进表单；禁止 40–60 全开表单（卡顿主因） */
-        const editThisAge =
-          !!ageGoalsEditMode &&
-          ageGoalsEditFocusAge != null &&
-          Number(ageGoalsEditFocusAge) === Number(age);
+        /* 行级编辑不把整岁重绘成表单，避免一行保存时改写其它行 */
+        const editThisAge = false;
         const summary = document.createElement("summary");
         summary.className = "age-goal-summary";
         summary.setAttribute("aria-label", "我的" + age + "岁目标，点击展开或收起详情");
@@ -180873,7 +181291,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             addBtn.addEventListener("click", function (ev) {
               ev.preventDefault();
               ev.stopPropagation();
-              enterAgeGoalsEditMode(age, 0);
+              beginAgeGoalRowEdit(age, 0);
             });
             item.appendChild(addBtn);
           } else {
@@ -180956,7 +181374,25 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
                 ev.preventDefault();
                 ev.stopPropagation();
                 closeAllAgeGoalViewMenus();
-                enterAgeGoalsEditMode(age, slotIdx);
+                beginAgeGoalRowEdit(age, slotIdx);
+              });
+
+              const menuSave = document.createElement("button");
+              menuSave.type = "button";
+              menuSave.className = "age-goal-view-menu-item";
+              menuSave.textContent = "保存";
+              menuSave.disabled = true;
+              menuSave.classList.add("age-goal-menu-save");
+              menuSave.setAttribute("aria-disabled", "true");
+              menuSave.title = "进入编辑后才能保存";
+              menuSave.setAttribute("role", "menuitem");
+              menuSave.addEventListener("pointerdown", function (ev) {
+                if (menuSave.disabled) return;
+                saveAgeGoalSlotFromMenu(age, slotIdx, ev);
+              });
+              menuSave.addEventListener("click", function (ev) {
+                if (menuSave.disabled) return;
+                saveAgeGoalSlotFromMenu(age, slotIdx, ev);
               });
 
               const menuDel = document.createElement("button");
@@ -180972,6 +181408,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               });
 
               panel.appendChild(menuEdit);
+              panel.appendChild(menuSave);
               panel.appendChild(menuDel);
 
               trigger.addEventListener("click", function (ev) {
@@ -181017,13 +181454,16 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               addBtn.addEventListener("click", function (ev) {
                 ev.preventDefault();
                 ev.stopPropagation();
-                const nextSlot = filledIdx.length;
-                if (!state.ageGoalsEditSlots) state.ageGoalsEditSlots = {};
-                state.ageGoalsEditSlots[String(age)] = Math.min(
-                  AGE_GOAL_SLOT_COUNT,
-                  nextSlot + 1
-                );
-                enterAgeGoalsEditMode(age, nextSlot);
+                const targetsNow = getAgeGoalTargets(age);
+                let nextSlot = -1;
+                for (let si = 0; si < AGE_GOAL_SLOT_COUNT; si++) {
+                  if (!ageGoalSlotHasAnyContent(targetsNow[si])) {
+                    nextSlot = si;
+                    break;
+                  }
+                }
+                if (nextSlot < 0) return;
+                beginAgeGoalRowEdit(age, nextSlot);
               });
               item.appendChild(addBtn);
             }
@@ -181034,6 +181474,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           inputsWrap.className = "age-goal-inputs";
           for (let i = 0; i < slotCount; i++) {
             const slot = normalizeAgeGoalSlot(targets[i]);
+            const slotUnlocked =
+              ageGoalsEditFocusSlot == null || Number(ageGoalsEditFocusSlot) === i;
             const slotWrap = document.createElement("div");
             slotWrap.className = "age-goal-edit-slot";
             slotWrap.dataset.slot = String(i);
@@ -181057,7 +181499,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               String(toneIdx < 0 ? 0 : toneIdx);
             input.placeholder = "一句话目标…";
             input.value = slot.title;
-            input.readOnly = false;
+            input.readOnly = !slotUnlocked;
             input.setAttribute("aria-label", "目标 " + String(i + 1) + " 一句话");
             input.autocomplete = "off";
 
@@ -181090,6 +181532,11 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             makeField("详细描述", "age-goal-field-detail", slot.detail, "写下你对这条目标的展开说明…");
             makeField("需要放弃什么", "age-goal-field-giveup", slot.giveUp, "为了达成目标，你愿意舍弃什么？");
             makeField("需要付出什么代价", "age-goal-field-cost", slot.cost, "时间、金钱、精力或其他代价…");
+            if (!slotUnlocked) {
+              extra.querySelectorAll("textarea").forEach(function (ta) {
+                ta.readOnly = true;
+              });
+            }
 
             rowMain.appendChild(input);
             rowMain.appendChild(extra);
@@ -181113,19 +181560,33 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             panel.hidden = true;
             panel.setAttribute("role", "menu");
 
-            const menuFocus = document.createElement("button");
-            menuFocus.type = "button";
-            menuFocus.className = "age-goal-view-menu-item";
-            menuFocus.textContent = "聚焦标题";
-            menuFocus.setAttribute("role", "menuitem");
-            menuFocus.addEventListener("click", function (ev) {
+            const menuEdit = document.createElement("button");
+            menuEdit.type = "button";
+            menuEdit.className = "age-goal-view-menu-item";
+            menuEdit.textContent = "编辑";
+            menuEdit.setAttribute("role", "menuitem");
+            menuEdit.addEventListener("click", function (ev) {
               ev.preventDefault();
               ev.stopPropagation();
               closeAllAgeGoalViewMenus();
-              if (input.focus) {
-                input.focus();
-                if (input.select) input.select();
-              }
+              unlockAgeGoalSlotForEdit(age, i, input);
+            });
+
+            const menuSave = document.createElement("button");
+            menuSave.type = "button";
+            menuSave.className = "age-goal-view-menu-item age-goal-menu-save";
+            menuSave.textContent = "保存";
+            menuSave.disabled = !slotUnlocked;
+            menuSave.setAttribute("aria-disabled", slotUnlocked ? "false" : "true");
+            menuSave.title = slotUnlocked ? "保存本条目标" : "进入编辑后才能保存";
+            menuSave.setAttribute("role", "menuitem");
+            menuSave.addEventListener("pointerdown", function (ev) {
+              if (menuSave.disabled) return;
+              saveAgeGoalSlotFromMenu(age, i, ev);
+            });
+            menuSave.addEventListener("click", function (ev) {
+              if (menuSave.disabled) return;
+              saveAgeGoalSlotFromMenu(age, i, ev);
             });
 
             const menuDel = document.createElement("button");
@@ -181140,7 +181601,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               deleteAgeGoalSlot(age, i, ev);
             });
 
-            panel.appendChild(menuFocus);
+            panel.appendChild(menuEdit);
+            panel.appendChild(menuSave);
             panel.appendChild(menuDel);
 
             trigger.addEventListener("click", function (ev) {
@@ -181160,20 +181622,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             menuWrap.appendChild(trigger);
             menuWrap.appendChild(panel);
 
-            const saveOneBtn = document.createElement("button");
-            saveOneBtn.type = "button";
-            saveOneBtn.className = "age-goal-slot-save-btn btn-primary";
-            saveOneBtn.textContent = "保存";
-            saveOneBtn.setAttribute("aria-label", "保存目标 " + String(i + 1));
-            saveOneBtn.title = "保存本条目标";
-            saveOneBtn.addEventListener("click", function (ev) {
-              ev.preventDefault();
-              ev.stopPropagation();
-              saveSingleAgeGoalSlot(age, i);
-            });
-
             actions.appendChild(menuWrap);
-            actions.appendChild(saveOneBtn);
 
             row.appendChild(rowMain);
             row.appendChild(actions);
@@ -181219,17 +181668,16 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               ev.stopPropagation();
               /* 根因修复：编辑态 render() 会被 ageGoalsEditMode 永久推迟，导致第二次添加无响应；
                * 且 saveState+全量 render 会卡顿。改为：草稿入内存 → 加槽 → 局部 force 刷新。 */
-              if (!state.ageGoalsEditSlots) state.ageGoalsEditSlots = {};
-              const key = String(age);
-              const curManual = state.ageGoalsEditSlots[key];
-              const cur =
-                typeof curManual === "number" && curManual >= 1
-                  ? curManual
-                  : slotCount;
-              const next = Math.min(AGE_GOAL_SLOT_COUNT, cur + 1);
-              if (next <= cur) return;
-              state.ageGoalsEditSlots[key] = next;
-              refreshAgeGoalsCountdownWhileEditing(age, next - 1);
+              const targetsNow = getAgeGoalTargets(age);
+                let nextSlot = -1;
+                for (let si = 0; si < AGE_GOAL_SLOT_COUNT; si++) {
+                  if (!ageGoalSlotHasAnyContent(targetsNow[si])) {
+                    nextSlot = si;
+                    break;
+                  }
+                }
+                if (nextSlot < 0) return;
+                beginAgeGoalRowEdit(age, nextSlot);
             });
             item.appendChild(addBtn);
           }
@@ -181262,26 +181710,6 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
 
       const prevBar = document.getElementById("ageGoalsEditSaveBar");
       if (prevBar) prevBar.remove();
-      if (ageGoalsEditMode && ageGoalsSection && ageGoalsCountdownList.parentNode) {
-        const bar = document.createElement("div");
-        bar.id = "ageGoalsEditSaveBar";
-        bar.className = "age-goals-edit-save-bar";
-        const hint = document.createElement("p");
-        hint.className = "age-goals-edit-save-bar-hint";
-        hint.textContent = "各目标右侧「⋯」后为单独保存；此处为全部保存并退出编辑。";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "btn-primary";
-        saveBtn.textContent = "全部保存并退出";
-        saveBtn.setAttribute("aria-label", "保存全部年岁目标并退出编辑");
-        saveBtn.title = "将所有编辑中的目标写入并退出编辑模式";
-        saveBtn.addEventListener("click", function () {
-          commitAgeGoalsFromInputs();
-        });
-        bar.appendChild(hint);
-        bar.appendChild(saveBtn);
-        ageGoalsCountdownList.insertAdjacentElement("afterend", bar);
-      }
       try {
         renderTodayPlanCurrentAgeGoals();
       } catch (_ageCarouselFromGoals) {}

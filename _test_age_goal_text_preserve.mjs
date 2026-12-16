@@ -113,7 +113,23 @@ check("sample goals removed from index", !html.includes("净值达到300万"));
 check("no length winner in age merge", !html.includes("lScore >= rScore"));
 check("picker present", html.includes("function aliyunGoalsRealPickAgeGoalSlot"));
 check("left reads ageGoals title", /state\.ageGoals && state\.ageGoals\[String\(age\)\][\s\S]{0,400}title: slot\.title/.test(html));
-check("save paints left immediately", /exitAgeGoalsEditMode\(false\);\s*blurAgeGoalEditorIfFocused\(\);\s*try \{\s*renderTodayPlanCurrentAgeGoals\(\);/.test(html));
+const saveFn = extractFunction(html, "saveSingleAgeGoalSlot");
+const deleteFn = extractFunction(html, "deleteAgeGoalSlot");
+check(
+  "save paints left without redrawing every row",
+  /forgetAgeGoalRowOpen\(age, slotIdx\);\s*try \{\s*renderTodayPlanCurrentAgeGoals\(\);/.test(saveFn) &&
+    !saveFn.includes("render();")
+);
+check("single save does not read other rows", !saveFn.includes("captureAgeGoalEditDraftsFromDom"));
+check("single save does not leave edit for every row", !saveFn.includes("exitAgeGoalsEditMode"));
+check("delete does not redraw the age list", !deleteFn.includes("renderAgeGoalsCountdown") && !deleteFn.includes("captureAgeGoalEditDraftsFromDom"));
+check("group save is disabled", html.includes("禁止整组覆盖保存") && !html.includes("全部保存"));
+check("row edit does not rebuild the whole age", html.includes("const editThisAge = false;"));
+check("cloud apply rebases onto live slots", html.includes("aliyunGoalsRealMergeAgeGoals(state.ageGoals, slice.ageGoals)"));
+check("blue slot save button removed", !html.includes("age-goal-slot-save-btn"));
+check("focus-title menu removed", !html.includes("聚焦标题"));
+check("view save starts disabled", /menuSave\.disabled = true;/.test(html));
+check("edit opens one row", html.includes("function beginAgeGoalRowEdit"));
 check("dinner sentence is not hardcoded", !html.includes(OLD_TITLE));
 check("girlfriend sentence is not hardcoded", !html.includes(NEW_TITLE));
 check("old dinner text is longer", OLD_TITLE.length > NEW_TITLE.length);
@@ -186,6 +202,62 @@ const emptyLocal = { "42": [slot("")] };
 const filledRemote = { "42": [slot(NEW_TITLE)] };
 merged = aliyunGoalsRealMergeAgeGoals(clone(emptyLocal), clone(filledRemote));
 check("other device content can fill a never-written empty slot", merged["42"][0].title === NEW_TITLE);
+
+const clearedLocal = { "41": [slot("", { updatedAt: 400 })] };
+const longRemote = { "41": [slot(OLD_TITLE, { updatedAt: 100, why: LONGER_WHY })] };
+merged = aliyunGoalsRealMergeAgeGoals(clone(clearedLocal), clone(longRemote));
+check("newer clear beats older long cloud text", ageGoalSlotFingerprint(merged["41"][0]) === "");
+check("clear keeps its stamp", Number(merged["41"][0].updatedAt) === 400);
+const clearedAgain = aliyunGoalsRealMergeAgeGoals(clone(merged), clone(longRemote));
+check("clear survives a second sync", ageGoalSlotFingerprint(clearedAgain["41"][0]) === "");
+
+const replaced = aliyunGoalsRealMergeAgeGoals(
+  { "41": [slot(NEW_TITLE, { updatedAt: 500, why: USER_WHY })] },
+  { "41": [slot(OLD_TITLE, { updatedAt: 120, why: LONGER_WHY })] }
+);
+check("newer short replace beats older long text", replaced["41"][0].title === NEW_TITLE);
+check("replace does not take the longer why", replaced["41"][0].why === USER_WHY);
+
+const rowA = slot("甲行原文", { updatedAt: 111, why: USER_WHY });
+const rowB = slot("乙行原文", { updatedAt: 222, why: "乙的原因保持不变" });
+const stampedRow = withAgeGoalSlotEditStamp(rowA, { title: "甲行改短", why: USER_WHY });
+check("stamping one row does not rewrite the sibling object", rowB.title === "乙行原文" && rowB.updatedAt === 222 && rowB.why === "乙的原因保持不变");
+check("stamped row keeps its own new text", stampedRow.title === "甲行改短" && stampedRow.updatedAt > 111);
+
+const deviceA = {
+  "43": [
+    slot("甲行新文案", { updatedAt: 500, why: USER_WHY }),
+    slot("乙行旧文案", { updatedAt: 100, why: LONGER_WHY })
+  ]
+};
+const deviceB = {
+  "43": [
+    slot("甲行旧的更长文案" + OLD_TITLE, { updatedAt: 120, why: LONGER_WHY }),
+    slot("乙行新短句", { updatedAt: 700, why: USER_WHY })
+  ]
+};
+const concurrent = aliyunGoalsRealMergeAgeGoals(clone(deviceA), clone(deviceB));
+check("concurrent edit keeps the newer first row", concurrent["43"][0].title === "甲行新文案" && Number(concurrent["43"][0].updatedAt) === 500);
+check("concurrent edit keeps the newer second row", concurrent["43"][1].title === "乙行新短句" && Number(concurrent["43"][1].updatedAt) === 700);
+check("concurrent first row does not take the longer why", concurrent["43"][0].why === USER_WHY);
+check("concurrent second row keeps its own why", concurrent["43"][1].why === USER_WHY);
+
+const liveAfterRowSave = {
+  "43": [
+    slot("甲原样", { updatedAt: 200, why: USER_WHY }),
+    slot("乙刚保存", { updatedAt: 900, why: "刚写下的短原因" })
+  ]
+};
+const staleSnapshot = {
+  "43": [
+    slot("甲来自另一台", { updatedAt: 800, why: USER_WHY }),
+    slot("乙的旧快照" + LONGER_WHY, { updatedAt: 100, why: LONGER_WHY })
+  ]
+};
+const rebased = aliyunGoalsRealMergeAgeGoals(clone(liveAfterRowSave), clone(staleSnapshot));
+check("stale snapshot cannot cover a newer sibling", rebased["43"][1].title === "乙刚保存" && Number(rebased["43"][1].updatedAt) === 900);
+check("newer other-device row still wins its own slot", rebased["43"][0].title === "甲来自另一台" && Number(rebased["43"][0].updatedAt) === 800);
+check("rebased sibling why stays the newer short one", rebased["43"][1].why === "刚写下的短原因");
 
 console.log(failed ? "FAILED " + failed : "ALL_PASS");
 process.exit(failed ? 1 : 0);
