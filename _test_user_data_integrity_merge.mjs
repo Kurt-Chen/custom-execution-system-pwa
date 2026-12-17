@@ -97,8 +97,8 @@ check("string length merge removed", !html.includes("lv.length >= rv.length") &&
 check("remark length merge removed", !html.includes("rmA.length >= rmB.length"));
 check("forge longer-label dedupe removed", !html.includes("rowLabel.length > bestLabel.length"));
 check("intentional punch reduce still present", html.includes("isHabitCheckinIntentionalReduce"));
-check("cache html", html.includes('APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261216i"'));
-check("cache sw", sw.includes('CACHE_NAME = "exec-system-pwa-v20261216i"'));
+check("cache html", html.includes('APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261217a"'));
+check("cache sw", sw.includes('CACHE_NAME = "exec-system-pwa-v20261217a"'));
 check("old cache gone from shell", !html.includes("v20261216c") && !sw.includes("v20261216c"));
 check("lunar clear is not refilled", html.includes("!(Number(state.life4000Weeks.birthLunarTextUpdatedAt) > 0)"));
 check("sample age goals stay removed", !html.includes("净值达到300万"));
