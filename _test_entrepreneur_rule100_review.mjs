@@ -50,7 +50,8 @@ function assertStatic() {
   const keys = [...panel.matchAll(/data-habit-key="([^"]+)"/g)].map((m) => m[1]);
   assert(JSON.stringify(keys) === JSON.stringify(ORDER), "Entrepreneur 排序不对: " + keys.join(","));
   assert(panel.includes("Volume Negates Luck") && panel.includes("Fail Fast, Iterate Faster"), "备注胶囊缺失");
-  assert(panel.includes("habit-en-title-capsule--desktop-only"), "Volume 未标手机隐藏");
+  assert(panel.includes("habit-en-title-capsule--desktop-only habit-en-title-capsule--rule100-volume"), "Volume 未标手机隐藏");
+  assert(panel.includes("habit-en-title-capsule--desktop-only habit-en-title-capsule--rule100-fail-fast"), "Fail Fast 未标手机隐藏");
   assert(html.includes('entrepreneurRuleOf100Review: "Rule of 100 Review"'), "打卡文案未登记");
   assert(
     html.includes('habitKey === "entrepreneurRuleOf100Review"'),
@@ -297,10 +298,10 @@ async function main() {
   await new Promise((r) => setTimeout(r, 400));
 
   const viewports = [
-    { name: "desktop", width: 1280, height: 900, mobile: false, expectVolume: true },
-    { name: "tablet", width: 834, height: 1112, mobile: true, expectVolume: true },
-    { name: "phone", width: 390, height: 844, mobile: true, expectVolume: false },
-    { name: "phone-narrow", width: 320, height: 700, mobile: true, expectVolume: false }
+    { name: "desktop", width: 1280, height: 900, mobile: false, expectCapsules: true },
+    { name: "tablet", width: 834, height: 1112, mobile: true, expectCapsules: true },
+    { name: "phone", width: 390, height: 844, mobile: true, expectCapsules: false },
+    { name: "phone-narrow", width: 320, height: 700, mobile: true, expectCapsules: false }
   ];
   const shots = [];
   for (const vp of viewports) {
@@ -321,16 +322,17 @@ async function main() {
     assert(String(m.prog).endsWith("/8"), vp.name + " 进度不是 /8: " + m.prog);
     assert(m.rose, vp.name + " 未打卡标题不是玫红");
     assert(m.titleColor === "rgb(199, 21, 133)", vp.name + " 标题色 " + m.titleColor);
-    assert(m.failFast && m.failFast.display !== "none" && m.failFast.w > 8, vp.name + " Fail Fast 未显示 " + JSON.stringify({ fail: m.failFast, vol: m.volume, title: m.title, btn: m.btn, row: m.row }));
-    assert(m.failFast.color === "rgb(109, 40, 217)", vp.name + " Fail Fast 字色 " + m.failFast.color);
-    assert(m.failFast.backgroundColor === "rgb(245, 243, 255)", vp.name + " Fail Fast 底色 " + m.failFast.backgroundColor);
-    assert(!m.overlapFailBtn && !m.overlapTitleBtn && !m.overlapVolumeBtn, vp.name + " 胶囊挡住打卡钮 " + JSON.stringify({
-      fail: m.overlapFailBtn, title: m.overlapTitleBtn, vol: m.overlapVolumeBtn
-    }));
-    assert(m.failInside && m.btnInside, vp.name + " 胶囊或按钮超出卡片");
-    assert(m.sameCapsuleMetrics, vp.name + " 胶囊尺寸与现有备注不一致 " + JSON.stringify({ fail: m.failFast, grand: m.grand }));
-    assert(m.failTextFits, vp.name + " Fail Fast 文字溢出胶囊");
-    if (vp.expectVolume) {
+    assert(m.btnInside, vp.name + " 打卡按钮超出卡片");
+    if (vp.expectCapsules) {
+      assert(m.failFast && m.failFast.display !== "none" && m.failFast.w > 8, vp.name + " Fail Fast 未显示 " + JSON.stringify({ fail: m.failFast, vol: m.volume, title: m.title, btn: m.btn, row: m.row }));
+      assert(m.failFast.color === "rgb(109, 40, 217)", vp.name + " Fail Fast 字色 " + m.failFast.color);
+      assert(m.failFast.backgroundColor === "rgb(245, 243, 255)", vp.name + " Fail Fast 底色 " + m.failFast.backgroundColor);
+      assert(!m.overlapFailBtn && !m.overlapTitleBtn && !m.overlapVolumeBtn, vp.name + " 胶囊挡住打卡钮 " + JSON.stringify({
+        fail: m.overlapFailBtn, title: m.overlapTitleBtn, vol: m.overlapVolumeBtn
+      }));
+      assert(m.failInside, vp.name + " 胶囊超出卡片");
+      assert(m.sameCapsuleMetrics, vp.name + " 胶囊尺寸与现有备注不一致 " + JSON.stringify({ fail: m.failFast, grand: m.grand }));
+      assert(m.failTextFits, vp.name + " Fail Fast 文字溢出胶囊");
       assert(m.volume && m.volume.display !== "none" && m.volume.w > 8, vp.name + " Volume 未显示");
       assert(m.volume.color === "rgb(3, 105, 161)", vp.name + " Volume 字色 " + m.volume.color);
       assert(m.volume.backgroundColor === "rgb(240, 249, 255)", vp.name + " Volume 底色 " + m.volume.backgroundColor);
@@ -338,6 +340,9 @@ async function main() {
       assert(m.volumeTextFits, vp.name + " Volume 文字溢出胶囊");
     } else {
       assert(m.volume && m.volume.display === "none" && m.volume.rects === 0, vp.name + " Volume 仍占位 " + JSON.stringify(m.volume));
+      assert(m.failFast && m.failFast.display === "none" && m.failFast.rects === 0, vp.name + " Fail Fast 仍占位 " + JSON.stringify(m.failFast));
+      assert(m.title && m.title.w > 8, vp.name + " 习惯名称消失");
+      assert(m.btn && m.btn.w > 8, vp.name + " 打卡按钮消失");
     }
     shots.push(await shot(cdp, "rule100-" + vp.name));
     console.log(vp.name, "ok", "life=" + m.life, "prog=" + m.prog);
