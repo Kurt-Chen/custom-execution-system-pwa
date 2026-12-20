@@ -41,7 +41,9 @@ function assertStatic() {
   const sw = readFileSync(join(ROOT, "sw.js"), "utf8");
   assert(!html.includes("同步更新100法则"), "大满贯报价仍含「同步更新100法则」");
   assert(html.includes("Pick One Idea and Go Deep"), "大满贯报价的其余备注被删");
-  assert(html.includes("痛点日记：每天记录至少1个问题"), "痛点日记被改掉");
+  assert(html.includes("AI痛点日记：每天直接向AI倾诉"), "AI痛点日记标题缺失");
+  assert(html.includes('data-habit-key="entrepreneurDailyThreeQuestions"'), "痛点日记习惯键被换掉");
+  assert(!html.includes("habitEntrepreneurQuestionsInput"), "痛点日记仍要求填写问题个数");
   const panelStart = html.indexOf('id="habitCategoryPanelEntrepreneur"');
   const panelEnd = html.indexOf('id="habitCategoryPanelTenXEverything"');
   const panel = html.slice(panelStart, panelEnd);
