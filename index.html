@@ -41245,6 +41245,10 @@
       z-index: 4;
     }
 
+    #forgeModule #forgeBodyPanelBf .forge-bf-principles:has(.forge-bf-principle.is-pop-open) {
+      z-index: 1160;
+    }
+
     #forgeModule #forgeBodyPanelBf .forge-bf-principle {
       display: flex;
       flex-direction: column;
@@ -41263,20 +41267,23 @@
 
     #forgeModule #forgeBodyPanelBf .forge-bf-principle__pop {
       display: none;
-      position: absolute;
-      top: calc(100% + 6px);
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 12;
-      width: min(320px, calc(100vw - 24px));
-      max-width: calc(100vw - 24px);
-      padding: 10px 12px;
-      border-radius: 10px;
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 1300;
+      width: min(248px, calc(100vw - 20px));
+      max-width: calc(100vw - 20px);
+      height: auto;
+      max-height: calc(100vh - 20px);
+      padding: 7px 9px 7px 8px;
+      border-radius: 8px;
       border: 1px solid #cbd5e1;
       background: #ffffff;
-      box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10);
       text-align: left;
       box-sizing: border-box;
+      overflow-x: hidden;
+      overflow-y: auto;
     }
 
     #forgeModule #forgeBodyPanelBf .forge-bf-principle.is-pop-open .forge-bf-principle__pop {
@@ -41284,16 +41291,32 @@
     }
 
     #forgeModule #forgeBodyPanelBf .forge-bf-principle__list {
+      list-style: disc;
       margin: 0;
-      padding: 0 0 0 1.1em;
+      padding: 0 0 0 1em;
       color: #334155;
       font-size: 12px;
       font-weight: 500;
-      line-height: 1.5;
+      line-height: 1.4;
+    }
+
+    #forgeModule #forgeBodyPanelBf .forge-bf-principle__list li {
+      display: list-item;
+      align-items: unset;
+      justify-content: unset;
+      gap: 0;
+      border: 0;
+      border-radius: 0;
+      padding: 0;
+      margin: 0;
+      background: transparent;
+      box-shadow: none;
+      overflow-wrap: break-word;
+      word-break: break-word;
     }
 
     #forgeModule #forgeBodyPanelBf .forge-bf-principle__list li + li {
-      margin-top: 6px;
+      margin-top: 3px;
     }
 
     #forgeModule #forgeBodyPanelBf .forge-bf-principle--slow .forge-bf-principle__pop {
@@ -41398,12 +41421,13 @@
       }
 
       #forgeModule #forgeBodyPanelBf .forge-bf-principle__pop {
-        width: min(280px, calc(100vw - 20px));
-        padding: 8px 10px;
+        width: min(236px, calc(100vw - 20px));
+        padding: 6px 8px 6px 7px;
       }
 
       #forgeModule #forgeBodyPanelBf .forge-bf-principle__list {
         font-size: 12px;
+        line-height: 1.38;
       }
     }
 
@@ -126897,7 +126921,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261224r";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261224s";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -185029,18 +185053,127 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       });
     }
 
+    function forgeBfPrinciplePopOverlapsCheckin(popRect) {
+      const nodes = document.querySelectorAll(
+        "#forgeBodyPanelBf .forge-task-checkin-count, #forgeBodyPanelBf .forge-task-card-checkin-slot"
+      );
+      for (let i = 0; i < nodes.length; i++) {
+        const box = nodes[i].getBoundingClientRect();
+        if (box.width < 2 || box.height < 2) continue;
+        if (
+          popRect.left < box.right &&
+          popRect.right > box.left &&
+          popRect.top < box.bottom &&
+          popRect.bottom > box.top
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function forgeBfPrinciplePopSafeBox() {
+      const padX = window.innerWidth <= 767 ? 10 : 8;
+      let top = 8;
+      let bottom = window.innerHeight - 8;
+      const tabs = document.querySelector("#forgeModule .forge-main-tabs");
+      if (tabs) {
+        const box = tabs.getBoundingClientRect();
+        if (box.height > 8 && box.bottom > 0 && box.top < window.innerHeight) {
+          top = Math.max(top, Math.round(box.bottom) + 6);
+        }
+      }
+      const chrome = document.querySelector(".primary-bottom-nav-chrome");
+      if (chrome) {
+        const box = chrome.getBoundingClientRect();
+        if (box.height > 8 && box.top < window.innerHeight && box.bottom > 0) {
+          bottom = Math.min(bottom, Math.round(box.top) - 6);
+        }
+      }
+      if (bottom - top < 96) {
+        top = 8;
+        bottom = window.innerHeight - 8;
+      }
+      return { padX: padX, top: top, bottom: bottom };
+    }
+
     function placeForgeBfPrinciplePop(card) {
       const pop = card && card.querySelector(".forge-bf-principle__pop");
-      if (!pop) return;
-      pop.style.left = "50%";
+      if (!pop || pop.hidden) return;
+      const key = card.querySelector(".forge-bf-principle__key") || card;
+      const keyRect = key.getBoundingClientRect();
+      const safe = forgeBfPrinciplePopSafeBox();
+      const pad = safe.padX;
+      const gap = 6;
+      const checkinGap = 6;
+      const minReadableW = 168;
+      const checkins = document.querySelectorAll("#forgeBodyPanelBf .forge-task-checkin-count");
+      let minCheckLeft = window.innerWidth;
+      checkins.forEach((el) => {
+        const box = el.getBoundingClientRect();
+        if (box.width >= 2) minCheckLeft = Math.min(minCheckLeft, box.left);
+      });
+      let maxW = Math.min(window.innerWidth <= 767 ? 236 : 248, window.innerWidth - pad * 2);
+      /* 窄屏时把浮窗收到打卡左侧，避免盖住打卡；字号仍保持 12px */
+      const clearW = Math.floor(minCheckLeft - checkinGap - pad);
+      if (minCheckLeft < window.innerWidth && clearW < maxW && clearW >= minReadableW) {
+        maxW = clearW;
+      }
+      pop.style.position = "fixed";
       pop.style.right = "auto";
-      pop.style.transform = "translateX(-50%)";
-      const rect = pop.getBoundingClientRect();
-      const pad = 8;
-      let shift = 0;
-      if (rect.left < pad) shift = pad - rect.left;
-      if (rect.right > window.innerWidth - pad) shift = window.innerWidth - pad - rect.right;
-      if (shift) pop.style.transform = "translateX(calc(-50% + " + shift + "px))";
+      pop.style.bottom = "auto";
+      pop.style.transform = "none";
+      pop.style.width = maxW + "px";
+      pop.style.maxWidth = window.innerWidth - pad * 2 + "px";
+      pop.style.maxHeight = Math.max(96, safe.bottom - safe.top) + "px";
+      pop.style.left = pad + "px";
+      pop.style.top = safe.top + "px";
+      const popW = pop.offsetWidth;
+      const popH = pop.offsetHeight;
+      let left = keyRect.left + keyRect.width / 2 - popW / 2;
+      left = Math.max(pad, Math.min(left, window.innerWidth - pad - popW));
+      const spaceBelow = safe.bottom - (keyRect.bottom + gap);
+      const spaceAbove = keyRect.top - gap - safe.top;
+      const belowTop = keyRect.bottom + gap;
+      const aboveTop = keyRect.top - gap - popH;
+      function clearCheckinLeft(baseLeft) {
+        if (baseLeft + popW <= minCheckLeft - 4) return baseLeft;
+        return Math.max(pad, minCheckLeft - 6 - popW);
+      }
+      function fits(top, nextLeft) {
+        if (top < safe.top || top + popH > safe.bottom) return false;
+        if (nextLeft < pad || nextLeft + popW > window.innerWidth - pad) return false;
+        return !forgeBfPrinciplePopOverlapsCheckin({
+          left: nextLeft,
+          right: nextLeft + popW,
+          top: top,
+          bottom: top + popH
+        });
+      }
+      let top = spaceBelow >= popH ? belowTop : spaceAbove >= popH ? aboveTop : Math.max(safe.top, safe.bottom - popH);
+      if (spaceBelow >= popH && fits(belowTop, left)) {
+        top = belowTop;
+      } else if (spaceBelow >= popH && fits(belowTop, clearCheckinLeft(left))) {
+        left = clearCheckinLeft(left);
+        top = belowTop;
+      } else if (spaceAbove >= popH && fits(aboveTop, left)) {
+        top = aboveTop;
+      } else if (spaceAbove >= popH && fits(aboveTop, clearCheckinLeft(left))) {
+        left = clearCheckinLeft(left);
+        top = aboveTop;
+      } else {
+        left = clearCheckinLeft(left);
+        top = spaceBelow >= spaceAbove ? Math.max(safe.top, Math.min(belowTop, safe.bottom - popH)) : Math.max(safe.top, Math.min(aboveTop, safe.bottom - popH));
+      }
+      top = Math.max(safe.top, Math.min(top, safe.bottom - popH));
+      left = Math.max(pad, Math.min(left, window.innerWidth - pad - popW));
+      pop.style.left = Math.round(left) + "px";
+      pop.style.top = Math.round(top) + "px";
+    }
+
+    function repositionOpenForgeBfPrinciplePop() {
+      const card = document.querySelector("#forgeBodyPanelBf .forge-bf-principle.is-pop-open");
+      if (card) placeForgeBfPrinciplePop(card);
     }
 
     function openForgeBfPrinciplePop(card, pinned) {
@@ -185099,6 +185232,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       document.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") closeForgeBfPrinciplePops();
       });
+      window.addEventListener("resize", repositionOpenForgeBfPrinciplePop);
+      window.addEventListener("scroll", repositionOpenForgeBfPrinciplePop, true);
     }
 
     function bindForgeBodyCategoryTabs() {
