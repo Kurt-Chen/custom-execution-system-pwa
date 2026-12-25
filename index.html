@@ -127670,7 +127670,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261224ag";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261225a";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -135430,14 +135430,28 @@
         progressBands: { okMinPct: 85, cautionMinPct: 40 },
         deepTime: { days: {} }
       },
+      /** 十二周年 #23 独立壳：与 #22 分键存放，禁止共用 weeks / 目标 / 复盘 */
+      anniversaryTw023: {
+        anchor: "2026-12-27",
+        weeks: {},
+        futureStory: "",
+        okrWhys: "",
+        longTermVision: "",
+        twelveWeekGoal: "12周净赚人民币300,000元",
+        twelveWeekGoals: ["12周净赚人民币300,000元", ""],
+        keyResults: [],
+        progressBands: { okMinPct: 85, cautionMinPct: 40 },
+        deepTime: { days: {} }
+      },
       anniversaryTwRegistry: {
-        nextNumber: 23,
-        dynamicKeys: []
+        nextNumber: 24,
+        dynamicKeys: ["tw023"]
       },
       anniversaryDoneRef: {
         tw020: { items: {} },
         tw021: { items: {} },
-        tw022: { items: {} }
+        tw022: { items: {} },
+        tw023: { items: {} }
       },
       forge: {},
       backwardMeasure: { weekly: {}, monthly: {}, quarterly: {}, sprint3: {}, thinkDay: {}, yearly: {}, triennial: {} },
@@ -163218,6 +163232,49 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           render();
           return true;
         }
+        /* 动态周期 tw023+：按 sourceList 写回对应 anniversaryTwNNN，禁止落到 #20/#21/#22 */
+        const dynAnnivTask = String(sl || "").match(/^anniversaryTw(\d+)Task$/);
+        const dynAnnivSub = String(sl || "").match(/^anniversaryTw(\d+)Sub$/);
+        if (dynAnnivTask || dynAnnivSub) {
+          const dynNum = parseInt((dynAnnivTask || dynAnnivSub)[1], 10);
+          const dynKey = "tw" + String(dynNum).padStart(3, "0");
+          if (dynKey !== "tw020" && dynKey !== "tw021" && dynKey !== "tw022" && /^tw\d+$/.test(dynKey)) {
+            normalizeAnniversaryTwModuleStateByKey(dynKey);
+            const dynMod = getAnniversaryTwStateModule(dynKey);
+            if (dynAnnivTask) {
+              const wn = m.weekNum;
+              const key = String(wn);
+              if (!Array.isArray(dynMod.weeks[key])) dynMod.weeks[key] = [];
+              if (dynMod.weeks[key].some((x) => x.id === p.id)) {
+                alert("该周已存在相同任务。");
+                return false;
+              }
+              dynMod.weeks[key].push(p);
+              ensureAnniversaryTwModuleUi(dynMod);
+              clearAnniversaryTwTrashTombstones(p);
+              okRemoveTrash();
+              saveState();
+              render();
+              return true;
+            }
+            const parentTask = getAnniversaryTwWeekTasks(dynKey, m.weekNum).find((x) => x.id === m.taskId);
+            if (!parentTask) {
+              alert("找不到父任务。");
+              return false;
+            }
+            if (!Array.isArray(parentTask.subs)) parentTask.subs = [];
+            if (parentTask.subs.some((s) => s.id === p.id)) {
+              alert("该子任务已存在。");
+              return false;
+            }
+            parentTask.subs.push(p);
+            clearAnniversaryTwTrashTombstones(p);
+            okRemoveTrash();
+            saveState();
+            render();
+            return true;
+          }
+        }
         if (sl === "rule100Card") {
           const key = m.key;
           if (!key) {
@@ -171005,6 +171062,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             state.anniversaryDoneRef.tw022.items = {};
           }
           ensureAnniversaryTwRegistry();
+          if (typeof ensureAnniversaryTw023Cycle === "function") ensureAnniversaryTw023Cycle();
           if (state.anniversaryTw020) ensureAnniversaryTwModuleArchiveUi(state.anniversaryTw020);
           if (state.anniversaryTw021) ensureAnniversaryTwModuleArchiveUi(state.anniversaryTw021);
           if (state.anniversaryTw022) ensureAnniversaryTwModuleArchiveUi(state.anniversaryTw022);
@@ -223886,6 +223944,13 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       "体脂率降到25%"
     ]);
 
+    /** 十二周年 #23：独立周期键 tw023；只初始化本周期空壳，不改 #22 及更早数据 */
+    const ANNIVERSARY_TW023_MODULE_KEY = "tw023";
+    const ANNIVERSARY_TW023_STATE_KEY = "anniversaryTw023";
+    const ANNIVERSARY_TW023_FIXED_ANCHOR = "2026-12-27";
+    const ANNIVERSARY_TW023_CYCLE_LABEL = "AI-Native 12WY｜十二周年 #23";
+    const ANNIVERSARY_TW023_SEED_GOAL = "12周净赚人民币300,000元";
+
     /** #022 起支持双槽 12周目标；#22 本身为固定文案 */
     function anniversaryTwSupportsDualTwelveWeekGoals(moduleKey) {
       const num = anniversaryTwNumberFromModuleKey(moduleKey);
@@ -224422,31 +224487,33 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       if (!rootEl) return;
       const from = String(fromSuffix);
       const to = String(toSuffix);
+      function remapAttr(el, attr) {
+        if (!el || !el.getAttribute) return;
+        const v = el.getAttribute(attr);
+        if (v && v.indexOf(from) !== -1) {
+          el.setAttribute(attr, v.split(from).join(to));
+        }
+      }
       if (rootEl.id && rootEl.id.indexOf(from) !== -1) {
         rootEl.id = rootEl.id.split(from).join(to);
       }
+      /* querySelectorAll 不含根节点；克隆卡自己的 aria-labelledby 必须改到新周期标题 */
+      remapAttr(rootEl, "for");
+      remapAttr(rootEl, "aria-controls");
+      remapAttr(rootEl, "aria-labelledby");
       Array.from(rootEl.querySelectorAll("[id]")).forEach(function (el) {
         if (el.id && el.id.indexOf(from) !== -1) {
           el.id = el.id.split(from).join(to);
         }
       });
       Array.from(rootEl.querySelectorAll("[for]")).forEach(function (el) {
-        const f = el.getAttribute("for");
-        if (f && f.indexOf(from) !== -1) {
-          el.setAttribute("for", f.split(from).join(to));
-        }
+        remapAttr(el, "for");
       });
       Array.from(rootEl.querySelectorAll("[aria-controls]")).forEach(function (el) {
-        const ac = el.getAttribute("aria-controls");
-        if (ac && ac.indexOf(from) !== -1) {
-          el.setAttribute("aria-controls", ac.split(from).join(to));
-        }
+        remapAttr(el, "aria-controls");
       });
       Array.from(rootEl.querySelectorAll("[aria-labelledby]")).forEach(function (el) {
-        const al = el.getAttribute("aria-labelledby");
-        if (al && al.indexOf(from) !== -1) {
-          el.setAttribute("aria-labelledby", al.split(from).join(to));
-        }
+        remapAttr(el, "aria-labelledby");
       });
     }
 
@@ -224498,10 +224565,83 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
     }
 
+    function anniversaryTw023GoalsAreEmpty(mod) {
+      if (!mod || typeof mod !== "object") return true;
+      const g0 = Array.isArray(mod.twelveWeekGoals) ? String(mod.twelveWeekGoals[0] || "").trim() : "";
+      const g1 = Array.isArray(mod.twelveWeekGoals) ? String(mod.twelveWeekGoals[1] || "").trim() : "";
+      const legacy = typeof mod.twelveWeekGoal === "string" ? String(mod.twelveWeekGoal).trim() : "";
+      return !g0 && !g1 && !legacy;
+    }
+
+    function anniversaryTw023HasWeekTasks(mod) {
+      if (!mod || !mod.weeks || typeof mod.weeks !== "object") return false;
+      const keys = Object.keys(mod.weeks);
+      for (let i = 0; i < keys.length; i++) {
+        const arr = mod.weeks[keys[i]];
+        if (Array.isArray(arr) && arr.length) return true;
+      }
+      return false;
+    }
+
+    /** 确保 #23 独立存在；已有任务或目标后不再改写用户内容 */
+    function ensureAnniversaryTw023Cycle() {
+      ensureAnniversaryTwRegistry();
+      const existed = Boolean(
+        state[ANNIVERSARY_TW023_STATE_KEY] && typeof state[ANNIVERSARY_TW023_STATE_KEY] === "object"
+      );
+      const mod = ensureAnniversaryTwDynamicState(ANNIVERSARY_TW023_MODULE_KEY);
+      let changed = !existed;
+      const unused = anniversaryTw023GoalsAreEmpty(mod) && !anniversaryTw023HasWeekTasks(mod);
+      if (!existed || unused) {
+        if (mod.anchor !== ANNIVERSARY_TW023_FIXED_ANCHOR) {
+          mod.anchor = ANNIVERSARY_TW023_FIXED_ANCHOR;
+          changed = true;
+        }
+        if (anniversaryTw023GoalsAreEmpty(mod)) {
+          mod.twelveWeekGoals = [ANNIVERSARY_TW023_SEED_GOAL, ""];
+          mod.twelveWeekGoal = ANNIVERSARY_TW023_SEED_GOAL;
+          changed = true;
+        }
+      }
+      if (state.anniversaryTwRegistry.dynamicKeys.indexOf(ANNIVERSARY_TW023_MODULE_KEY) === -1) {
+        state.anniversaryTwRegistry.dynamicKeys.push(ANNIVERSARY_TW023_MODULE_KEY);
+        changed = true;
+      }
+      const nn = Number(state.anniversaryTwRegistry.nextNumber);
+      if (!Number.isFinite(nn) || nn < 24) {
+        state.anniversaryTwRegistry.nextNumber = 24;
+        changed = true;
+      }
+      if (!state.anniversaryDoneRef || typeof state.anniversaryDoneRef !== "object") {
+        state.anniversaryDoneRef = {};
+        changed = true;
+      }
+      if (!state.anniversaryDoneRef.tw023 || typeof state.anniversaryDoneRef.tw023 !== "object") {
+        state.anniversaryDoneRef.tw023 = { items: {} };
+        changed = true;
+      }
+      if (!state.anniversaryDoneRef.tw023.items || typeof state.anniversaryDoneRef.tw023.items !== "object") {
+        state.anniversaryDoneRef.tw023.items = {};
+        changed = true;
+      }
+      return changed;
+    }
+
+    function applyAnniversaryTw023PanelChrome(panelEl) {
+      if (!panelEl) return;
+      panelEl.setAttribute("data-sub-tab-label", ANNIVERSARY_TW023_CYCLE_LABEL);
+      panelEl.setAttribute("aria-labelledby", "anniversaryTw023Title");
+      const titleEl = panelEl.querySelector("#anniversaryTw023Title, .visually-hidden");
+      if (titleEl && titleEl.classList.contains("visually-hidden")) {
+        titleEl.textContent = ANNIVERSARY_TW023_CYCLE_LABEL;
+      }
+    }
+
     function ensureAnniversaryTwDynamicPanelDom(moduleKey, number) {
       let panelEl = getAnniversaryTwPanelEl(moduleKey);
       if (panelEl) {
         bindAnniversaryTwDynamicAnchorInput(panelEl, moduleKey);
+        if (moduleKey === ANNIVERSARY_TW023_MODULE_KEY) applyAnniversaryTw023PanelChrome(panelEl);
         return panelEl;
       }
       const template = getAnniversaryTwPanelEl("tw022");
@@ -224515,7 +224655,12 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       });
       remapAnniversaryTwCloneIds(clone, "022", suffix);
       clone.setAttribute("data-tw-module-key", moduleKey);
-      clone.setAttribute("data-sub-tab-label", "十二周年#" + String(number));
+      clone.setAttribute(
+        "data-sub-tab-label",
+        moduleKey === ANNIVERSARY_TW023_MODULE_KEY
+          ? ANNIVERSARY_TW023_CYCLE_LABEL
+          : "十二周年#" + String(number)
+      );
       clone.removeAttribute("id");
       const sloganEl = clone.querySelector(".anniversary-tw-head-pills");
       if (sloganEl) {
@@ -224588,7 +224733,10 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
       const cloneTitle = clone.querySelector("#anniversaryTw" + suffix + "Title, .visually-hidden");
       if (cloneTitle && cloneTitle.classList.contains("visually-hidden")) {
-        cloneTitle.textContent = "十二周年#" + String(number);
+        cloneTitle.textContent =
+          moduleKey === ANNIVERSARY_TW023_MODULE_KEY
+            ? ANNIVERSARY_TW023_CYCLE_LABEL
+            : "十二周年#" + String(number);
       }
       grid.appendChild(clone);
       clone.querySelectorAll("textarea.anniversary-tw-vision-goal-input").forEach(function (ta) {
@@ -224660,6 +224808,9 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       ensureAnniversaryTwRegistry();
       ensureAnniversaryTwArchivedKeys();
       let changed = false;
+      if (typeof ensureAnniversaryTw023Cycle === "function" && ensureAnniversaryTw023Cycle()) {
+        changed = true;
+      }
       getAllAnniversaryTwCycleMetas().forEach(function (meta) {
         ensureAnniversaryTwModuleArchiveUi(meta.mod);
         if (
@@ -225039,12 +225190,18 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     }
 
     function getAnniversaryTwStateModule(moduleKey) {
-      const sk = anniversaryTwStateKeyFromModuleKey(moduleKey);
+      const mk = String(moduleKey || "");
+      const sk = anniversaryTwStateKeyFromModuleKey(mk);
       if (state[sk] && typeof state[sk] === "object") {
         return state[sk];
       }
-      if (moduleKey === "tw021") return state.anniversaryTw021;
-      if (moduleKey === "tw022") return state.anniversaryTw022;
+      if (mk === "tw021") return state.anniversaryTw021;
+      if (mk === "tw022") return state.anniversaryTw022;
+      if (mk === "tw020") return state.anniversaryTw020;
+      /* 动态周期缺壳时新建自己的记录，禁止回落到 #20 造成历史污染 */
+      if (/^tw\d+$/i.test(mk)) {
+        return ensureAnniversaryTwDynamicState(mk);
+      }
       return state.anniversaryTw020;
     }
 
@@ -248298,6 +248455,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       );
 
       ensureAnniversaryTwRegistry();
+      if (typeof ensureAnniversaryTw023Cycle === "function") ensureAnniversaryTw023Cycle();
       if (state.anniversaryTw020) ensureAnniversaryTwModuleArchiveUi(state.anniversaryTw020);
       if (state.anniversaryTw021) ensureAnniversaryTwModuleArchiveUi(state.anniversaryTw021);
       if (state.anniversaryTw022) ensureAnniversaryTwModuleArchiveUi(state.anniversaryTw022);
