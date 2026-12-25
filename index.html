@@ -128246,7 +128246,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261225k";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261225l";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -221038,7 +221038,10 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     /** 封闭清单所选日 → 应对应跳转的十二周年 Tab 与周次 */
     function resolveAnniversaryTwJumpTargetForDate(dateKey) {
       ensureAnniversaryTwRegistry();
-      const visible = getAnniversaryTwVisibleCycleMetas();
+      const visible =
+        typeof getAnniversaryTwDateResolutionCycleMetas === "function"
+          ? getAnniversaryTwDateResolutionCycleMetas()
+          : getAnniversaryTwVisibleCycleMetas();
       if (!visible.length) return null;
       const ref = parseDateInputToLocalNoon(dateKey) || new Date();
       /* 优先：执行中的第1–11周（最新周期优先） */
@@ -221145,7 +221148,10 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       ensureAnniversaryTwModuleUi(mod);
       mod.ui.weekExpanded = {};
       mod.ui.weekExpanded[String(target.weekNum)] = true;
-      anniversaryTwArchiveViewKey = null;
+      const jumpArchived =
+        typeof isAnniversaryTwModuleArchivedFlag === "function" &&
+        isAnniversaryTwModuleArchivedFlag(mod, target.moduleKey);
+      anniversaryTwArchiveViewKey = jumpArchived ? target.moduleKey : null;
       anniversaryTwPendingScrollTarget = {
         moduleKey: target.moduleKey,
         weekNum: target.weekNum,
@@ -221164,10 +221170,10 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
       if (typeof refreshAnniversaryTwSubTabs === "function") {
         refreshAnniversaryTwSubTabs();
-        if (typeof activateAnniversaryTwSubTab === "function") {
+        if (!jumpArchived && typeof activateAnniversaryTwSubTab === "function") {
           activateAnniversaryTwSubTab("anniversary-" + target.moduleKey);
         }
-      } else if (typeof activateAnniversaryTwSubTab === "function") {
+      } else if (!jumpArchived && typeof activateAnniversaryTwSubTab === "function") {
         activateAnniversaryTwSubTab("anniversary-" + target.moduleKey);
       }
       render();
@@ -225067,6 +225073,17 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       });
     }
 
+    /**
+     * 日期跳转 / 当前周解析：未结束的提前归档周期仍计入。
+     * 顶部 Tab 只看未归档周期；若这里也丢掉 #22，#23 会在 2026-12-27 前被当成已开始。
+     */
+    function getAnniversaryTwDateResolutionCycleMetas() {
+      return getAllAnniversaryTwCycleMetas().filter(function (meta) {
+        if (!isAnniversaryTwModuleArchivedFlag(meta.mod, meta.key)) return true;
+        return !isAnniversaryTwCycleEnded(meta.key);
+      });
+    }
+
     function enforceAnniversaryTwThreeWindow() {
       const active = getAllAnniversaryTwCycleMetas().filter(function (meta) {
         return !isAnniversaryTwModuleArchivedFlag(meta.mod, meta.key);
@@ -226046,6 +226063,12 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         }
         if (meta.mod.ui.archived) {
           markAnniversaryTwModuleArchived(meta.mod, meta.key);
+          return;
+        }
+        /* #22 提前归档：周期未结束也离开顶部 Tab；不改 weeks/目标/起止日，也不创建下一周期 */
+        if (meta.key === "tw022") {
+          markAnniversaryTwModuleArchived(meta.mod, meta.key);
+          changed = true;
           return;
         }
         /* 周期已结束（周次=14）则强制归档；#20 固定锚点过期后应离开顶部 Tab */
