@@ -130521,7 +130521,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261228c";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20261228d";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -176429,6 +176429,21 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     }
 
     /**
+     * 可重复打卡：保留历史 stamps，只追加本次独立时刻。
+     * 缺 stamps 时 repair 只能看到 revisedAt，会把旧 Done 行挤到最近一次。
+     */
+    function nextHabitPunchStampBundle(current, habitKey, dateKey) {
+      const nowStamp = Date.now();
+      const prevStamps = getHabitNumericPrevStampsForPunch(current, habitKey, dateKey);
+      const nextStamps = prevStamps.concat([nowStamp]);
+      return {
+        nowStamp: nowStamp,
+        stamps: nextStamps,
+        stampAt: nextStamps[0] || nowStamp
+      };
+    }
+
+    /**
      * 次数一致时：按 stamps[N-1] 校正各 Done 行；stamps 不足则只从 Done 回填槽，不改写已有真实时刻。
      * @returns {boolean} 是否改动 state
      */
@@ -177804,6 +177819,12 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         const built = buildHabitNumericCheckinFromDoneRows(habitKey, dateStr);
         if (built) {
           rebuilt = built;
+          /* 用户删掉其中一次后，累计按剩余「本次 +」重算；历史行上的「今日累计」快照保持原文 */
+          if (intentional) {
+            const opts = getHabitNumericSanitizeOpts(habitKey);
+            const sum = opts ? sumSanitizedHabitNumericBatches(built.batches, opts.maxBatch) : 0;
+            if (opts && sum > 0) rebuilt[opts.valueKey] = sum;
+          }
         } else if (rows.length === 0) {
           rebuilt = false;
         }
@@ -178060,6 +178081,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const tc = Number.isFinite(stampTimes) && stampTimes > 0 ? stampTimes : 0;
       const batch = Number.isFinite(batchWords) && batchWords > 0 ? batchWords : 0;
       const total = Number.isFinite(totalWords) && totalWords >= 0 ? totalWords : 0;
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, batchAmount: batch };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text:
@@ -178072,8 +178096,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           " 词 · 第 " +
           String(tc) +
           " 次打卡",
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, batchAmount: batch }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -178082,6 +178106,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const tc = Number.isFinite(stampTimes) && stampTimes > 0 ? stampTimes : 0;
       const batch = Number.isFinite(batchEggs) && batchEggs > 0 ? batchEggs : 0;
       const total = Number.isFinite(totalEggs) && totalEggs >= 0 ? totalEggs : 0;
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, batchAmount: batch };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text:
@@ -178094,8 +178121,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           " 个 · 第 " +
           String(tc) +
           " 次打卡",
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, batchAmount: batch }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -178104,6 +178131,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const tc = Number.isFinite(stampTimes) && stampTimes > 0 ? stampTimes : 0;
       const batch = Number.isFinite(batchMl) && batchMl > 0 ? batchMl : 0;
       const total = Number.isFinite(totalMl) && totalMl >= 0 ? totalMl : 0;
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, batchAmount: batch };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text:
@@ -178116,8 +178146,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           " · 第 " +
           String(tc) +
           " 次打卡",
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, batchAmount: batch }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -178126,6 +178156,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const tc = Number.isFinite(stampTimes) && stampTimes > 0 ? stampTimes : 0;
       const batch = Number.isFinite(batchQuestions) && batchQuestions > 0 ? batchQuestions : 0;
       const total = Number.isFinite(totalQuestions) && totalQuestions >= 0 ? totalQuestions : 0;
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, batchAmount: batch };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text:
@@ -178134,8 +178167,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           " · 第 " +
           String(tc) +
           " 次打卡",
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, batchAmount: batch }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -178145,6 +178178,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const batch = Number.isFinite(batchYuan) && batchYuan > 0 ? batchYuan : 0;
       const total = Number.isFinite(totalYuan) && totalYuan >= 0 ? totalYuan : 0;
       const lifetime = sumHabitNumericLifetimeByDay(habitKey);
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, batchAmount: batch, lifetimeTotal: lifetime };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text:
@@ -178159,8 +178195,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           " · 第 " +
           String(tc) +
           " 次打卡",
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, batchAmount: batch, lifetimeTotal: lifetime }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -178188,11 +178224,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         remarkOpt,
         delta
       );
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, batchAmount: delta, remarkSnapshot: remarkTrim };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text: text,
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, batchAmount: delta, remarkSnapshot: remarkTrim }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -178201,11 +178240,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const r = typeof remark === "string" ? remark.trim() : "";
       const tc = Number.isFinite(stampTimes) && stampTimes > 0 ? stampTimes : 1;
       const timesBit = " · 第 " + String(tc) + " 次打卡";
+      const completedAt = completedAtForHabitDoneRow(dateStr, atMs);
+      const meta = { key: habitKey, date: dateStr, remarkSnapshot: r };
+      if (completedAt > 0 && !isSyntheticHabitNoonAt(completedAt)) meta.stampAt = completedAt;
       state.done.unshift({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
         text: "【习惯】" + label + timesBit + (r ? " · " + r : ""),
-        completedAt: completedAtForHabitDoneRow(dateStr, atMs),
-        habitMeta: { key: habitKey, date: dateStr, remarkSnapshot: r }
+        completedAt: completedAt,
+        habitMeta: meta
       });
     }
 
@@ -180320,12 +180362,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ? current.batches.slice()
           : [];
       prevBatches.push(add);
+      const eggStamp = nextHabitPunchStampBundle(current, habitKey, dateKey);
       state.habitCheckins[dateKey][habitKey] = stampHabitCheckinRevision({
         eggs: newTotal,
         times: stampTimes,
-        batches: prevBatches
+        batches: prevBatches,
+        stamps: eggStamp.stamps,
+        stampAt: eggStamp.stampAt
       });
-      syncHabitEggsToDone(habitKey, dateKey, add, newTotal, stampTimes);
+      syncHabitEggsToDone(habitKey, dateKey, add, newTotal, stampTimes, eggStamp.nowStamp);
       queueDoneCelebrateForLatestDoneEntry();
       if (input) {
         clearHabitNumericInputError(input);
@@ -180367,12 +180412,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ? current.batches.slice()
           : [];
       prevBatches.push(add);
+      const waterStamp = nextHabitPunchStampBundle(current, habitKey, dateKey);
       state.habitCheckins[dateKey][habitKey] = stampHabitCheckinRevision({
         ml: newTotal,
         times: stampTimes,
-        batches: prevBatches
+        batches: prevBatches,
+        stamps: waterStamp.stamps,
+        stampAt: waterStamp.stampAt
       });
-      syncHabitWaterToDone(habitKey, dateKey, add, newTotal, stampTimes);
+      syncHabitWaterToDone(habitKey, dateKey, add, newTotal, stampTimes, waterStamp.nowStamp);
       queueDoneCelebrateForLatestDoneEntry();
       if (input) {
         clearHabitNumericInputError(input);
@@ -180408,12 +180456,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ? current.batches.slice()
           : [];
       prevBatches.push(add);
+      const questionsStamp = nextHabitPunchStampBundle(current, habitKey, dateKey);
       state.habitCheckins[dateKey][habitKey] = stampHabitCheckinRevision({
         questions: newTotal,
         times: stampTimes,
-        batches: prevBatches
+        batches: prevBatches,
+        stamps: questionsStamp.stamps,
+        stampAt: questionsStamp.stampAt
       });
-      syncHabitQuestionsToDone(habitKey, dateKey, add, newTotal, stampTimes);
+      syncHabitQuestionsToDone(habitKey, dateKey, add, newTotal, stampTimes, questionsStamp.nowStamp);
       queueDoneCelebrateForLatestDoneEntry();
       saveStateAfterHabitCheckin();
     }
@@ -180447,12 +180498,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ? current.batches.slice()
           : [];
       prevBatches.push(add);
+      const wordStamp = nextHabitPunchStampBundle(current, habitKey, dateKey);
       state.habitCheckins[dateKey][habitKey] = stampHabitCheckinRevision({
         wordCount: newTotal,
         times: stampTimes,
-        batches: prevBatches
+        batches: prevBatches,
+        stamps: wordStamp.stamps,
+        stampAt: wordStamp.stampAt
       });
-      syncHabitWordCountToDone(habitKey, dateKey, add, newTotal, stampTimes);
+      syncHabitWordCountToDone(habitKey, dateKey, add, newTotal, stampTimes, wordStamp.nowStamp);
       queueDoneCelebrateForLatestDoneEntry();
       if (input) {
         clearHabitNumericInputError(input);
@@ -180491,12 +180545,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ? current.batches.slice()
           : [];
       prevBatches.push(add);
+      const savingsStamp = nextHabitPunchStampBundle(current, habitKey, dateKey);
       state.habitCheckins[dateKey][habitKey] = stampHabitCheckinRevision({
         yuan: newTotal,
         times: stampTimes,
-        batches: prevBatches
+        batches: prevBatches,
+        stamps: savingsStamp.stamps,
+        stampAt: savingsStamp.stampAt
       });
-      syncHabitSavingsToDone(habitKey, dateKey, add, newTotal, stampTimes);
+      syncHabitSavingsToDone(habitKey, dateKey, add, newTotal, stampTimes, savingsStamp.nowStamp);
       queueDoneCelebrateForLatestDoneEntry();
       if (input) {
         clearHabitNumericInputError(input);
@@ -180650,6 +180707,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (Array.isArray(cur.batches)) {
           obj.batches = cur.batches.slice();
         }
+        /* 只改备注：保留 stamps / stampAt / revisedAt，避免旧打卡时刻被冲掉 */
+        if (Array.isArray(cur.stamps) && cur.stamps.length) {
+          obj.stamps = cur.stamps.slice();
+        }
+        const prevStampAt = Number(cur.stampAt);
+        if (Number.isFinite(prevStampAt) && prevStampAt > 0) obj.stampAt = prevStampAt;
+        const prevRev = Number(cur.revisedAt);
+        if (Number.isFinite(prevRev) && prevRev > 0) obj.revisedAt = prevRev;
         assignHabitRemarkKeepingStamp(
           obj,
           cur,
@@ -180703,11 +180768,27 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ? current.batches.slice()
           : [];
       prevBatches.push(add);
-      const nextObj = { experiments: newTotal, times: stampTimes, batches: prevBatches };
+      const experimentStamp = nextHabitPunchStampBundle(current, habitKey, dateKey);
+      const nextObj = {
+        experiments: newTotal,
+        times: stampTimes,
+        batches: prevBatches,
+        stamps: experimentStamp.stamps,
+        stampAt: experimentStamp.stampAt
+      };
       if (remarkRaw) assignHabitRemarkKeepingStamp(nextObj, current, remarkRaw);
       state.habitCheckins[dateKey][habitKey] = stampHabitCheckinRevision(nextObj);
       const lifetime = getHabitExperimentLifetimeTotal(habitKey);
-      syncHabitExperimentToDone(habitKey, dateKey, newTotal, stampTimes, lifetime, remarkRaw || undefined, add);
+      syncHabitExperimentToDone(
+        habitKey,
+        dateKey,
+        newTotal,
+        stampTimes,
+        lifetime,
+        remarkRaw || undefined,
+        add,
+        experimentStamp.nowStamp
+      );
       queueDoneCelebrateForLatestDoneEntry();
       saveStateAfterHabitCheckin();
     }
@@ -180855,6 +180936,17 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           const rm = getHabitRemarkFromCheckinValue(v);
           const nextObj = { times: nextTimes };
           if (rm) assignHabitRemarkKeepingStamp(nextObj, v, rm);
+          /* 减一次只丢掉最后一次时刻，其余 stamps 必须留下，否则旧行会被挤到最近一次 */
+          if (v && typeof v === "object") {
+            const stamp = Number(v.stampAt);
+            if (Number.isFinite(stamp) && stamp > 0 && !isSyntheticHabitNoonAt(stamp)) {
+              nextObj.stampAt = stamp;
+            }
+            if (Array.isArray(v.stamps) && v.stamps.length) {
+              nextObj.stamps = v.stamps.slice(0, Math.max(0, v.stamps.length - 1));
+              if (nextObj.stamps.length) nextObj.stampAt = nextObj.stamps[0];
+            }
+          }
           day[habitKey] = stampHabitCheckinRevision(nextObj);
           removeLastHabitStampFromDone(habitKey, todayKey);
         }
@@ -252052,24 +252144,38 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
     function repairDoneListCompletedAtFromHabitMeta() {
       if (!Array.isArray(state.done)) return false;
       let changed = false;
+      const rowCountByHabitDay = Object.create(null);
+      state.done.forEach(function (item) {
+        if (!item || !item.habitMeta || !item.habitMeta.date || !item.habitMeta.key) return;
+        const k = String(item.habitMeta.key) + "\0" + String(item.habitMeta.date);
+        rowCountByHabitDay[k] = (rowCountByHabitDay[k] || 0) + 1;
+      });
       state.done.forEach(function (item) {
         if (!item || !item.habitMeta || !item.habitMeta.date) return;
         const dateStr = item.habitMeta.date;
+        const habitKey = item.habitMeta.key;
         const cur = coerceDoneCompletedAtMs(item.completedAt);
         const stampAt = coerceDoneCompletedAtMs(item.habitMeta.stampAt);
         const created = coerceDoneCompletedAtMs(item.createdAt);
         const daySlot =
           state.habitCheckins && state.habitCheckins[dateStr]
-            ? state.habitCheckins[dateStr][item.habitMeta.key]
+            ? state.habitCheckins[dateStr][habitKey]
             : null;
+        const rowCount = rowCountByHabitDay[String(habitKey) + "\0" + String(dateStr)] || 0;
         const checkinBag = [];
-        if (daySlot && typeof daySlot === "object") {
+        /* 多行同日：禁止把槽位 stampAt/stamps 整袋套到每一行，否则旧行会被挤到同一时刻 */
+        if (rowCount <= 1 && daySlot && typeof daySlot === "object") {
           if (Number(daySlot.stampAt) > 0) checkinBag.push(Number(daySlot.stampAt));
           if (Array.isArray(daySlot.stamps)) {
             daySlot.stamps.forEach(function (t) {
               checkinBag.push(t);
             });
           }
+        } else if (rowCount > 1 && daySlot && typeof daySlot === "object" && Array.isArray(daySlot.stamps)) {
+          const nMatch = String(item.text || "").match(/第\s*(\d+)\s*次/);
+          const n = nMatch ? Number(nMatch[1]) : 0;
+          const stampList = normalizeHabitCheckinStampsList(daySlot.stamps);
+          if (n >= 1 && stampList[n - 1] > 0) checkinBag.push(stampList[n - 1]);
         }
         const realClock = pickRealHabitClockMs([stampAt, created, cur].concat(checkinBag));
         const curIsReal =
@@ -252077,7 +252183,8 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         if (curIsReal) {
           if (daySlot && typeof daySlot === "object") {
             const slotStamp = Number(daySlot.stampAt);
-            if (!(slotStamp > 0) || isSyntheticHabitNoonAt(slotStamp)) {
+            /* stampAt 表示当日首次真实打卡；勿被最新一行抬到最近时刻 */
+            if (!(slotStamp > 0) || isSyntheticHabitNoonAt(slotStamp) || cur < slotStamp) {
               daySlot.stampAt = cur;
               changed = true;
             }
