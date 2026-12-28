@@ -27,7 +27,10 @@ const ALLOW_REMOTE_TARGET = process.env.PERF_CI_ALLOW_REMOTE_TARGET === "1";
 const GLOBAL_TIMEOUT_MS = Number(process.env.PERF_CI_GLOBAL_TIMEOUT_MS || 12 * 60 * 1000);
 const NAV_TIMEOUT_MS = 90_000;
 const STEP_TIMEOUT_MS = 120_000;
-const CHECK_MODE = String(process.env.PERF_CI_MODE || "biweekly").toLowerCase();
+const CHECK_MODE_RAW = String(process.env.PERF_CI_MODE || "biweekly").toLowerCase();
+/** weekly 与 biweekly 跑同一套常规探针；monthly/full 才加规模与更多视口 */
+const CHECK_MODE = CHECK_MODE_RAW === "weekly" ? "weekly" : CHECK_MODE_RAW;
+const DEEP_MODE = CHECK_MODE === "monthly" || CHECK_MODE === "full";
 const ISOLATED = process.env.PERF_CI_ISOLATED !== "0";
 const ALLOW_PRODUCTION_UNLOCK = process.env.PERF_CI_ALLOW_PRODUCTION_UNLOCK === "1";
 const HISTORY_DIR = process.env.PERF_HISTORY_DIR || path.join(ROOT, "docs/performance-history");
@@ -537,7 +540,7 @@ async function main() {
       "scenarioB"
     );
     report.measured.scenarioB = scenarioB;
-    if (CHECK_MODE === "monthly" || CHECK_MODE === "full") {
+    if (DEEP_MODE) {
       report.measured.scale = await page.evaluate(async () => {
         function sleep(ms) {
           return new Promise((r) => setTimeout(r, ms));
@@ -882,7 +885,7 @@ async function main() {
 
     const viewportSamples = [];
     const ports =
-      CHECK_MODE === "monthly" || CHECK_MODE === "full"
+      DEEP_MODE
         ? SIMULATED_VIEWPORTS
         : SIMULATED_VIEWPORTS.filter((v) => v.id === "desktop-wide" || v.id === "phone");
     for (let i = 0; i < ports.length; i++) {
@@ -993,7 +996,7 @@ async function main() {
             : "FAIL";
 
     /* monthly/full：轻量稳定性探针（只读，不写云） */
-    if (CHECK_MODE === "monthly" || CHECK_MODE === "full") {
+    if (DEEP_MODE) {
       report.measured.stabilitySpotcheck = await page.evaluate(() => {
         const out = { ok: true, notes: [] };
         try {

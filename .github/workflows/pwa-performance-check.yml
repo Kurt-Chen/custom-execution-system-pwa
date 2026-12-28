@@ -1,17 +1,18 @@
 # PWA 长期性能自动体检（隔离 · GitHub Actions）
 # - 用本次检出的页面在本机静态服务上测，不打开正式房间，不向正式云写数据
 # - 只把指标摘要提交回 main；不部署业务页面
-# - 北京时间每月 1日、16日 08:17，同日 20:17 补跑
+# - 北京时间每周一 08:17，同日 20:17 补跑 weekly
+# - 每月 1 日 08:17 / 20:17 跑 monthly（若当天也是周一，以 monthly 为准）
 # - 只有同一北京日、同一模式、且结论为 PASS 才跳过补跑
-# - 1 日为 monthly；16 日为 biweekly
+# - 基础设施失败有限重试；归档失败必须通知，不得静默
 name: PWA performance check
 
 on:
   schedule:
-    # 北京时间无夏令时：UTC+8 → 本地 08:17 = UTC 00:17
-    - cron: "17 0 1,16 * *"
-    # 同一天补跑。早间失败、退化或基础设施错误都不会挡住这次补跑。
-    - cron: "17 12 1,16 * *"
+    - cron: "17 0 * * 1"
+    - cron: "17 12 * * 1"
+    - cron: "17 0 1 * *"
+    - cron: "17 12 1 * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -19,10 +20,11 @@ on:
         required: true
         type: choice
         options:
+          - weekly
           - biweekly
           - monthly
           - full
-        default: biweekly
+        default: weekly
       target_url:
         description: "留空则测本次检出。不要填正式站。"
         required: false
@@ -62,7 +64,7 @@ jobs:
             if [ "$DAY" = "01" ]; then
               MODE="monthly"
             else
-              MODE="biweekly"
+              MODE="weekly"
             fi
           fi
           echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
@@ -114,26 +116,11 @@ jobs:
           PERF_CI_SKIP_IF_RECENT: ${{ github.event_name == 'schedule' && '1' || '0' }}
           PERF_HISTORY_DIR: ${{ github.workspace }}/docs/performance-history
           PERF_CI_STATE_DIR: ${{ github.workspace }}/docs/performance-history
-        run: npm run healthcheck
-
-      - name: Upload report artifact (90 天归档)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: perf-healthcheck-${{ github.run_id }}
-          path: |
-            perf/ci/reports/latest.json
-            perf/ci/reports/healthcheck-*.json
-            perf/ci/reports/diagnosis-*.md
-            docs/performance-history/latest-summary.md
-            docs/performance-history/INDEX.md
-            docs/performance-history/entries/*.json
-            perf/ci/.ci-state/streak-state.json
-          if-no-files-found: warn
-          retention-days: 90
+        run: node run-healthcheck-with-retry.mjs
 
       - name: Save streak cache for next run
         if: always()
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
@@ -150,53 +137,102 @@ jobs:
 
       - name: Push metrics-only history
         id: archive_push
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && github.ref == 'refs/heads/main' && steps.archive.outcome == 'success'
         continue-on-error: true
         working-directory: ${{ github.workspace }}
-        run: |
-          if git status --porcelain -- docs/performance-history | grep -q .; then
-            echo "history commit left unpushed changes outside the publisher"
-            exit 1
-          fi
-          git push origin HEAD:main
+        run: node perf/ci/push-history-with-retry.mjs
 
       - name: Archive history on perf-ci-history
         id: archive_branch
-        if: always() && steps.archive.outcome == 'success'
+        if: always() && (steps.archive.outcome == 'success') && (steps.archive_push.outcome != 'success')
         continue-on-error: true
         run: node perf/ci/push-history-branch.mjs
         working-directory: ${{ github.workspace }}
 
-      - name: Report archive failure separately
-        if: always() && (steps.archive.outcome != 'success' || (github.ref == 'refs/heads/main' && steps.archive_push.outcome == 'failure' && steps.archive_branch.outcome != 'success'))
+      - name: Record monitor loop result
+        id: monitor
+        if: always()
+        continue-on-error: true
+        working-directory: ${{ github.workspace }}
         run: |
-          echo "报告归档失败。这不是性能测试失败。"
-          echo "archive=${{ steps.archive.outcome }} push=${{ steps.archive_push.outcome }} branch=${{ steps.archive_branch.outcome }}"
-          exit 1
+          set +e
+          KIND="success"
+          DETAIL="healthcheck=${{ steps.run.outcome }} archive=${{ steps.archive.outcome }} push=${{ steps.archive_push.outcome }} branch=${{ steps.archive_branch.outcome }}"
+          if [ "${{ steps.run.outcome }}" != "success" ]; then
+            KIND="healthcheck"
+          elif [ "${{ steps.archive.outcome }}" != "success" ]; then
+            KIND="archive-commit"
+          elif [ "${{ steps.archive_push.outcome }}" != "success" ] && [ "${{ steps.archive_branch.outcome }}" != "success" ]; then
+            KIND="archive-push"
+          fi
+          node perf/ci/record-monitor-failure.mjs "$KIND" "$DETAIL"
+          echo "kind=${KIND}" >> "$GITHUB_OUTPUT"
 
-      - name: Notify only on failure / regression / infra
-        if: always() && steps.run.outcome != 'success'
+      - name: Commit monitor state and archive errors
+        id: archive_monitor
+        if: always()
+        continue-on-error: true
+        run: node perf/ci/publish-history.mjs
+        working-directory: ${{ github.workspace }}
+
+      - name: Push monitor state
+        id: archive_monitor_push
+        if: always() && github.ref == 'refs/heads/main' && steps.archive_monitor.outcome == 'success'
+        continue-on-error: true
+        working-directory: ${{ github.workspace }}
+        run: node perf/ci/push-history-with-retry.mjs
+
+      - name: Upload report artifact (90 天归档)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-healthcheck-${{ github.run_id }}
+          path: |
+            perf/ci/reports/latest.json
+            perf/ci/reports/healthcheck-*.json
+            perf/ci/reports/diagnosis-*.md
+            perf/ci/reports/retry-log.json
+            docs/performance-history/latest-summary.md
+            docs/performance-history/INDEX.md
+            docs/performance-history/entries/*.json
+            docs/performance-history/monitor-state.json
+            docs/performance-history/last-archive-error.json
+            docs/performance-history/last-archive-push.json
+            docs/performance-history/last-monitor-event.json
+            perf/ci/.ci-state/streak-state.json
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Notify on regression / infra / archive / consecutive failure
+        if: always() && (steps.run.outcome != 'success' || steps.archive.outcome != 'success' || (steps.archive_push.outcome != 'success' && steps.archive_branch.outcome != 'success') || steps.archive_monitor.outcome != 'success' || (github.ref == 'refs/heads/main' && steps.archive_monitor_push.outcome != 'success' && steps.archive_branch.outcome != 'success') || steps.monitor.outputs.kind != 'success')
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const path = 'perf/ci/reports/latest.json';
-            let report = null;
-            try {
-              report = JSON.parse(fs.readFileSync(path, 'utf8'));
-            } catch (e) {
-              report = {
-                verdict: 'INFRA_OR_SCRIPT_FAILURE',
-                infraError: String(e),
-                comparison: { findings: [] }
-              };
+            function readJson(p, fallback) {
+              try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return fallback; }
             }
+            const report = readJson('perf/ci/reports/latest.json', {
+              verdict: 'INFRA_OR_SCRIPT_FAILURE',
+              infraError: 'latest.json missing',
+              comparison: { findings: [] }
+            });
+            const retry = readJson('perf/ci/reports/retry-log.json', { attempts: [] });
+            const archiveErr = readJson('docs/performance-history/last-archive-error.json', null);
+            const pushErr = readJson('docs/performance-history/last-archive-push.json', null);
+            const monitor = readJson('docs/performance-history/monitor-state.json', { consecutiveFailures: 0 });
             const verdict = report.verdict || 'UNKNOWN';
-            // PASS / PASS_WITH_WARNINGS 不会走到本步骤（run success）
-            const isInfra = verdict === 'INFRA_OR_SCRIPT_FAILURE';
-            const title = isInfra
-              ? `[perf-ci] 体检脚本/环境失败（非性能判定）· run ${context.runId}`
-              : `[perf-ci] 性能明显退化 · ${verdict} · mode=${report.mode || '?'} · run ${context.runId}`;
+            const archiveFailed = '${{ steps.archive.outcome }}' !== 'success'
+              || ('${{ steps.archive_push.outcome }}' !== 'success' && '${{ steps.archive_branch.outcome }}' !== 'success');
+            const isInfra = verdict === 'INFRA_OR_SCRIPT_FAILURE' || archiveFailed;
+            const consecutive = Number(monitor.consecutiveFailures || 0);
+            const title = consecutive >= 2
+              ? `[perf-ci] 监控连续失败 ${consecutive} 次 · run ${context.runId}`
+              : archiveFailed
+                ? `[perf-ci] 历史归档失败 · run ${context.runId}`
+                : verdict === 'INFRA_OR_SCRIPT_FAILURE'
+                  ? `[perf-ci] 体检脚本/环境失败（非性能判定）· run ${context.runId}`
+                  : `[perf-ci] 性能明显退化 · ${verdict} · mode=${report.mode || '?'} · run ${context.runId}`;
             const findings = ((report.comparison && report.comparison.findings) || [])
               .map((f) => `- ${f.severity}: ${f.message || f.kind}`)
               .join('\n') || '- （无明细）';
@@ -207,35 +243,62 @@ jobs:
               `**Cache:** ${(report.measured && report.measured.cacheName) || '?'}`,
               `**Golden ref:** golden-v1 / v20261104m（只读，未自动升级）`,
               `**Workflow:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              `**Healthcheck:** ${'${{ steps.run.outcome }}'}`,
+              `**Archive commit:** ${'${{ steps.archive.outcome }}'}`,
+              `**Archive push:** ${'${{ steps.archive_push.outcome }}'}`,
+              `**Archive branch:** ${'${{ steps.archive_branch.outcome }}'}`,
+              `**Monitor archive:** ${'${{ steps.archive_monitor.outcome }}'} / ${'${{ steps.archive_monitor_push.outcome }}'}`,
+              `**Consecutive monitor failures:** ${consecutive}`,
               '',
               '### Findings',
               findings,
               '',
-              isInfra
-                ? '> 此 Issue 表示**测试环境或脚本故障**，不要直接当成 PWA 性能退化。'
-                : '> 请下载 Artifact `perf-healthcheck-*`，对照 `docs/PERFORMANCE_GOLDEN_BASELINE.md` 与 `perf/ci/ci-baseline.json`。**禁止自动改业务代码。**',
+              '### Retry',
+              '```json',
+              JSON.stringify(retry, null, 2),
+              '```',
               '',
-              '_自动创建 · 只检查，不擅自修改 · PASS 时不发通知_'
-            ].join('\n');
+              archiveErr ? ('### Archive error\n```json\n' + JSON.stringify(archiveErr, null, 2) + '\n```') : '',
+              pushErr ? ('### Push error\n```json\n' + JSON.stringify(pushErr, null, 2) + '\n```') : '',
+              report.infraError ? ('### Infra error\n```\n' + String(report.infraError).slice(0, 1500) + '\n```') : '',
+              '',
+              isInfra
+                ? '> 此 Issue 表示测试环境、脚本或归档故障，不要直接当成 PWA 性能退化。'
+                : '> 请下载 Artifact `perf-healthcheck-*`，对照 `docs/PERFORMANCE_GOLDEN_BASELINE.md` 与 `perf/ci/ci-baseline.json`。**禁止自动改业务代码，禁止覆盖黄金基准。**',
+              '',
+              '_自动创建 · 只检查，不擅自修改 · 连续失败不会静默_'
+            ].filter(Boolean).join('\n');
             const open = await github.rest.issues.listForRepo({
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'open',
               per_page: 30
             });
-            if ((open.data || []).some((issue) => String(issue.title || '').includes(String(context.runId)))) {
-              return;
-            }
-            const labels = isInfra ? ['perf-ci', 'perf-infra'] : ['perf-ci', 'perf-regression'];
+            const existing = (open.data || []).find((issue) => {
+              const t = String(issue.title || '');
+              return t.includes(String(context.runId)) || (consecutive >= 2 && t.includes('监控连续失败'));
+            });
+            const labels = archiveFailed || consecutive >= 2
+              ? ['perf-ci', 'perf-infra']
+              : (verdict === 'INFRA_OR_SCRIPT_FAILURE' ? ['perf-ci', 'perf-infra'] : ['perf-ci', 'perf-regression']);
             for (const name of labels) {
               try {
                 await github.rest.issues.createLabel({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   name,
-                  color: isInfra ? 'fbca04' : 'd73a4a'
+                  color: name === 'perf-regression' ? 'd73a4a' : 'fbca04'
                 });
               } catch (_) {}
+            }
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body
+              });
+              return;
             }
             await github.rest.issues.create({
               owner: context.repo.owner,
@@ -245,8 +308,8 @@ jobs:
               labels
             });
 
-      - name: Fail job if healthcheck failed
-        if: always() && steps.run.outcome != 'success'
+      - name: Fail job if closed loop failed
+        if: always() && (steps.run.outcome != 'success' || steps.archive.outcome != 'success' || (github.ref == 'refs/heads/main' && steps.archive_push.outcome != 'success' && steps.archive_branch.outcome != 'success') || steps.archive_monitor.outcome != 'success' || (github.ref == 'refs/heads/main' && steps.archive_monitor_push.outcome != 'success' && steps.archive_branch.outcome != 'success'))
         run: |
-          echo "性能测试失败。与上面的报告归档步骤分开。"
+          echo "性能监控闭环失败。healthcheck=${{ steps.run.outcome }} archive=${{ steps.archive.outcome }} push=${{ steps.archive_push.outcome }} branch=${{ steps.archive_branch.outcome }} monitorArchive=${{ steps.archive_monitor.outcome }} monitorPush=${{ steps.archive_monitor_push.outcome }}"
           exit 1

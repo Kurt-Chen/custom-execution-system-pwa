@@ -1,0 +1,51 @@
+---
+description: 性能回归门禁 — 改后轻量回归、重大更新完整基准、每周体检、退化即分析
+alwaysApply: true
+---
+
+# 性能回归门禁（永久）
+
+> 全文：`docs/PERFORMANCE_REGRESSION_GATE.md`。流畅度原则仍见 `performance-first.mdc`。  
+> `golden-v1` 只读。禁止把本机数字写入 `perf/ci/ci-baseline.json`。体检只允许本机回环与合成数据。
+
+## 何时测
+
+| 时机 | 做什么 | 命令 |
+|------|--------|------|
+| 每次改 `index.html` / `sw.js` / 启动资源 / 同步热路径后 | 轻量回归 | `node perf/ci/light-regression.mjs` |
+| 重大功能更新后 | 完整基准 | `PERF_CI_MODE=full` 跑 `perf/ci/biweekly-healthcheck.mjs` |
+| 每周 | 系统性体检 | GitHub Actions weekly；本机可补跑 weekly/biweekly |
+| 每次性能优化后 | 保存前后实测，写入历史 | `docs/performance-history/` |
+
+样式、文案、单个控件：至少跑轻量回归里的体积检查；若脚本能在本机启动，连启动与 `render` 一起跑。不要为小改动跑完整 Lighthouse。
+
+## 退化时
+
+1. 先看本轮 JSON 与 `docs/performance-history/`，区分环境漂移和代码退化。
+2. 只修有证据的瓶颈；低风险、可回滚；遵守 80/20。
+3. 不得为跑分改同步架构、黄金基准或用户数据。
+4. 高风险项先报告，等确认。CI runner **禁止**自动改业务代码。
+5. 本机 Agent 会话发现明显退化时，应主动分析并在低风险范围内修复，不必等用户先感到卡顿。
+
+## 监控闭环
+
+测试、归档、对照、预警必须一起成功，才算本轮监控完成。
+
+- 基础设施失败最多重试 2 次；性能退化不重试。
+- 归档失败必须写下原因，并开 Issue。连续失败不得静默。
+- `golden-v1` 与已审阅的历史条目只追加、不覆盖。禁止靠改基准掩盖退化。
+- 工作区其它脏文件不得阻断历史归档。
+- 解析 `git status --porcelain` 时禁止整段 `trim()`，避免把 `INDEX.md` 误判成仓外文件。
+- `monitor-state.json` 必须随本轮归档提交，连续失败才能跨 run 累计。
+
+## 记录
+
+- 轻量结果：`docs/performance-history/light/`
+- 周/月体检：`docs/performance-history/entries/`
+- 优化对照：`docs/performance-history/optimizations/`
+- 监控状态：`docs/performance-history/monitor-state.json`
+- 未测到的指标写「未验证」。视口模拟不是真机。跨设备同步不能用单浏览器代替。
+
+## 触发限制
+
+GitHub Actions 可在无人值守时每周跑。Cursor 关闭后，本机不会自动测。Actions 未启用、schedule 被暂停、或改动尚未 push 时，以本机轻量回归和手动 `workflow_dispatch` 为替代触发。

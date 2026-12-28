@@ -16,6 +16,7 @@
 | [`risk-prevention-priority.mdc`](../.cursor/rules/risk-prevention-priority.mdc) / [`RISK_PREVENTION.md`](./RISK_PREVENTION.md) | 数据安全、风险预防优先于「单纯极限跑分 / 极限省钱」；**不推翻**本原则对流畅度的保护。 |
 | [`pwa-perf-cloud-budget.mdc`](../.cursor/rules/pwa-perf-cloud-budget.mdc) | 同步路径上的流畅度 / 准确性 vs 云端费用排序；月费硬上限 30 元。 |
 | [`alicloud-stable-baseline.mdc`](../.cursor/rules/alicloud-stable-baseline.mdc) | 阿里云主同步路径已验证成果不得倒退；禁止擅自改同步架构。 |
+| [`performance-regression-gate.mdc`](../.cursor/rules/performance-regression-gate.mdc) / [`PERFORMANCE_REGRESSION_GATE.md`](./PERFORMANCE_REGRESSION_GATE.md) | 改后轻量回归、重大更新完整基准、每周体检、退化分析与历史对照。 |
 
 **区分**：
 
@@ -103,7 +104,7 @@
 
 ## 七、改动时的比例检查
 
-- 改样式、文案或单个控件：确认受影响的渲染入口，并在对应端别上看一次操作。不必为这类改动跑完整深度套件。
-- 改保存、同步、列表渲染、打卡或常驻定时器：除界面确认外，看 `saveState` / `render` 是否被额外打满，以及是否多了请求或定时器。
+- 改样式、文案或单个控件：确认受影响的渲染入口，并在对应端别上看一次操作。不必为这类改动跑完整深度套件。仍须跑轻量回归，见 [`PERFORMANCE_REGRESSION_GATE.md`](./PERFORMANCE_REGRESSION_GATE.md)。
+- 改保存、同步、列表渲染、打卡或常驻定时器：除界面确认外，看 `saveState` / `render` 是否被额外打满，以及是否多了请求或定时器，并跑轻量回归。
 - 改性能体检本身：体检必须在隔离数据上跑。禁止为了出数字而解锁正式房间、对正式云调用 `saveState`，或把当次可能已经变差的数字写成通过基线。默认目标只允许本机回环。绝对上限通过，不能写成「没有退化」。
 - 没测到的指标写「未验证」。视口模拟不能写成真机结果。跨设备同步准确性不能用单浏览器代替。
