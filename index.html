@@ -132153,7 +132153,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101q";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101r";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -166790,58 +166790,286 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
      * 对同一 id，任一侧 completed 为 true 则结果必为已完成，completedAt 取较大者（与 mergeIdRecordArraysPreferLocalOnTie 配合）。
      * 若胜出条目缺少 mirrorOf（周计划镜像），则从本地/远端侧补回，避免双向同步关联丢失。
      */
-    /** 封闭清单子步骤：同文案并集，任一侧 completed 则保留已完成（与阅读计划章节 merge 同思路） */
+    /** 子步骤文案键：只用于「一侧还没有 id」的旧数据配对，不按同名直接删行 */
+    function closedListSubStepTextKey(step) {
+      return String(step && step.text || "").trim();
+    }
+
+    function parseClosedListSubStepList(steps) {
+      const src = Array.isArray(steps) ? steps : [];
+      const out = [];
+      for (let i = 0; i < src.length; i++) {
+        const parsed = parseClosedListSubStepStored(src[i]);
+        if (parsed && String(parsed.text || "").trim()) out.push(parsed);
+      }
+      return out;
+    }
+
+    function closedListSubStepSequencesSameText(a, b) {
+      if (!a.length || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (closedListSubStepTextKey(a[i]) !== closedListSubStepTextKey(b[i])) return false;
+      }
+      return true;
+    }
+
+    function closedListSubStepIdsConflict(a, b) {
+      const n = Math.min(a.length, b.length);
+      for (let i = 0; i < n; i++) {
+        const ai = a[i] && a[i].id ? String(a[i].id) : "";
+        const bi = b[i] && b[i].id ? String(b[i].id) : "";
+        if (ai && bi && ai !== bi) return true;
+      }
+      return false;
+    }
+
+    /**
+     * 同一条子任务的两侧副本：有修订时间则较新者决定完成态（取消勾选也能赢）。
+     * 两侧都没有时间时，任一侧已完成则保留完成，避免旧启动逻辑丢掉 completedAt 后把真实打卡抹掉。
+     */
+    function mergeClosedListSubStepPair(cur, parsed) {
+      const curTs = Number(cur && cur.updatedAt) || 0;
+      const nextTs = Number(parsed && parsed.updatedAt) || 0;
+      let newer = cur;
+      let older = parsed;
+      if (nextTs > curTs) {
+        newer = parsed;
+        older = cur;
+      } else if (curTs === nextTs && parsed && cur && parsed.completed && !cur.completed && !curTs) {
+        newer = parsed;
+        older = cur;
+      }
+      const id = (newer && newer.id) || (older && older.id) || (parsed && parsed.id) || (cur && cur.id);
+      const completed = curTs || nextTs
+        ? Boolean(newer && newer.completed)
+        : Boolean((parsed && parsed.completed) || (cur && cur.completed));
+      const out = {
+        text: String((newer && newer.text) || (older && older.text) || "").trim(),
+        completed: completed
+      };
+      if (id) out.id = String(id);
+      if (completed) {
+        const ca = Math.max(Number(newer && newer.completedAt) || 0, Number(older && older.completedAt) || 0);
+        if (ca > 0) out.completedAt = ca;
+      }
+      const up = Math.max(curTs, nextTs);
+      if (up > 0) out.updatedAt = up;
+      const restored = Math.max(Number(cur && cur.restoredAt) || 0, Number(parsed && parsed.restoredAt) || 0);
+      if (restored > 0) out.restoredAt = restored;
+      return out;
+    }
+
+    function mergeClosedListSubStepsByPosition(loc, rem) {
+      const out = [];
+      for (let i = 0; i < loc.length; i++) out.push(mergeClosedListSubStepPair(loc[i], rem[i]));
+      return out;
+    }
+
+    /**
+     * 已落盘的整段重复：同一文案序列首尾相接，且两半 id 不相交。
+     * 两半都有打卡，或至少一半没有 id，才认定为同步副本。
+     * 后一半全未完成时更像用户主动再贴一份，保留并记为无法确认。
+     */
+    function closedListSubStepHalvesLookLikeSyncDupes(first, second) {
+      if (!closedListSubStepSequencesSameText(first, second)) return false;
+      const seen = Object.create(null);
+      let firstHasId = false;
+      let secondHasId = false;
+      for (let i = 0; i < first.length; i++) {
+        const id = first[i] && first[i].id ? String(first[i].id) : "";
+        if (!id) continue;
+        firstHasId = true;
+        seen[id] = true;
+      }
+      for (let j = 0; j < second.length; j++) {
+        const id2 = second[j] && second[j].id ? String(second[j].id) : "";
+        if (!id2) continue;
+        secondHasId = true;
+        if (seen[id2]) return false;
+      }
+      if (!firstHasId || !secondHasId) return true;
+      const firstDone = first.some(function (s) { return s && s.completed; });
+      const secondDone = second.some(function (s) { return s && s.completed; });
+      return firstDone && secondDone;
+    }
+
+    function foldConfirmedClosedListSubStepDupes(steps) {
+      let cur = parseClosedListSubStepList(steps);
+      let uncertain = false;
+      let guard = 0;
+      while (guard++ < 6 && cur.length >= 2 && cur.length % 2 === 0) {
+        const half = cur.length / 2;
+        const first = cur.slice(0, half);
+        const second = cur.slice(half);
+        if (!closedListSubStepSequencesSameText(first, second)) break;
+        if (!closedListSubStepHalvesLookLikeSyncDupes(first, second)) {
+          uncertain = true;
+          break;
+        }
+        cur = mergeClosedListSubStepsByPosition(first, second);
+      }
+      return { steps: cur, uncertain: uncertain };
+    }
+
+    /** 封闭清单子步骤：按稳定 id 更新；禁止把对端整表无条件追加。同名但 id 不同的用户行保留。 */
     function mergeClosedListSubStepsForSync(locSteps, remSteps) {
-      const loc = Array.isArray(locSteps) ? locSteps : [];
-      const rem = Array.isArray(remSteps) ? remSteps : [];
-      const byKey = new Map();
-      function keyOf(parsed) {
-        if (parsed && parsed.id) return "id:" + String(parsed.id);
-        return "text:" + String(parsed && parsed.text || "").trim().toLowerCase();
+      const locFold = foldConfirmedClosedListSubStepDupes(locSteps);
+      const remFold = foldConfirmedClosedListSubStepDupes(remSteps);
+      const loc = locFold.steps;
+      const rem = remFold.steps;
+      if (!loc.length) return rem.slice();
+      if (!rem.length) return loc.slice();
+      if (closedListSubStepSequencesSameText(loc, rem) && closedListSubStepIdsConflict(loc, rem)) {
+        return foldConfirmedClosedListSubStepDupes(mergeClosedListSubStepsByPosition(loc, rem)).steps;
       }
-      function mergePair(cur, parsed) {
-        const curTs = Number(cur.updatedAt) || 0;
-        const nextTs = Number(parsed.updatedAt) || 0;
-        const id = parsed.id || cur.id;
-        if (curTs || nextTs) {
-          const newer = nextTs > curTs ? parsed : cur;
-          const older = newer === parsed ? cur : parsed;
-          const out = {
-            text: String(newer.text || older.text || "").trim(),
-            completed: Boolean(newer.completed)
-          };
-          if (id) out.id = id;
-          if (out.completed) {
-            const ca = Number(newer.completedAt) || Number(older.completedAt) || 0;
-            if (ca > 0) out.completedAt = ca;
+      if (closedListSubStepSequencesSameText(loc, rem) && !closedListSubStepIdsConflict(loc, rem)) {
+        const same = mergeClosedListSubStepsByPosition(loc, rem);
+        return same;
+      }
+      const usedRem = Object.create(null);
+      const remById = Object.create(null);
+      rem.forEach(function (step, idx) {
+        if (step && step.id) remById[String(step.id)] = idx;
+      });
+      function uniqueTextIndex(list, text, used) {
+        let hit = -1;
+        let count = 0;
+        for (let i = 0; i < list.length; i++) {
+          if (used && used[i]) continue;
+          if (closedListSubStepTextKey(list[i]) !== text) continue;
+          count += 1;
+          hit = i;
+          if (count > 1) return -1;
+        }
+        return count === 1 ? hit : -1;
+      }
+      const out = [];
+      const matchedLoc = Object.create(null);
+      loc.forEach(function (step, locIdx) {
+        let remIdx = -1;
+        if (step.id && remById[String(step.id)] != null && !usedRem[remById[String(step.id)]]) {
+          remIdx = remById[String(step.id)];
+        } else if (!step.id) {
+          const text = closedListSubStepTextKey(step);
+          const locUnique = uniqueTextIndex(loc, text, null) === locIdx;
+          if (locUnique) remIdx = uniqueTextIndex(rem, text, usedRem);
+          if (remIdx >= 0 && rem[remIdx] && rem[remIdx].id) {
+            /* 对端有 id、本侧是旧字符串：仅当该文案在两侧都只出现一次时配对 */
+          } else if (remIdx >= 0 && rem[remIdx] && rem[remIdx].id == null) {
+            /* 两侧都无 id 且文案唯一 */
           }
-          out.updatedAt = Math.max(curTs, nextTs);
-          return out;
+        } else {
+          /* 本侧有 id、对端没有：用唯一文案接上还没有 id 的旧行，避免再追加一份 */
+          const text = closedListSubStepTextKey(step);
+          const cand = uniqueTextIndex(rem, text, usedRem);
+          if (cand >= 0 && rem[cand] && !rem[cand].id) remIdx = cand;
         }
-        const out = {
-          text: String(parsed.text || cur.text || "").trim(),
-          completed: Boolean(parsed.completed || cur.completed)
-        };
-        if (id) out.id = id;
-        const ca = Number(parsed.completedAt) || Number(cur.completedAt) || 0;
-        if (out.completed && ca > 0) out.completedAt = ca;
-        return out;
-      }
-      function ingest(entry) {
-        const parsed = parseClosedListSubStepStored(entry);
-        const text = String(parsed.text || "").trim();
-        if (!text) return;
-        const key = keyOf(parsed);
-        const cur = byKey.get(key);
-        if (!cur) {
-          byKey.set(key, parsed);
-          return;
+        if (remIdx >= 0) {
+          usedRem[remIdx] = true;
+          matchedLoc[locIdx] = true;
+          out.push(mergeClosedListSubStepPair(step, rem[remIdx]));
+        } else {
+          out.push(step);
         }
-        byKey.set(key, mergePair(cur, parsed));
+      });
+      rem.forEach(function (step, idx) {
+        if (!usedRem[idx]) out.push(step);
+      });
+      return foldConfirmedClosedListSubStepDupes(out).steps;
+    }
+
+    const CLOSED_SUBSTEP_DUPE_BACKUP_KEY = "todo-app-closed-substep-dupe-backup-v1";
+    const CLOSED_SUBSTEP_DUPE_REPORT_KEY = "todo-app-closed-substep-dupe-report-v1";
+
+    function backupClosedListSubStepsBeforeDupeRepair(items) {
+      try {
+        if (localStorage.getItem(CLOSED_SUBSTEP_DUPE_BACKUP_KEY)) return true;
+        localStorage.setItem(
+          CLOSED_SUBSTEP_DUPE_BACKUP_KEY,
+          JSON.stringify({ at: Date.now(), items: items })
+        );
+        return true;
+      } catch (_bk) {
+        return false;
       }
-      rem.forEach(ingest);
-      loc.forEach(ingest);
-      return Array.from(byKey.values());
+    }
+
+    function noteClosedListSubStepDupeUncertain(rows) {
+      if (!rows || !rows.length) return;
+      try {
+        localStorage.setItem(
+          CLOSED_SUBSTEP_DUPE_REPORT_KEY,
+          JSON.stringify({ at: Date.now(), items: rows })
+        );
+      } catch (_rp) {}
+      try {
+        console.warn("[closed-substep] 无法确认的重复子任务已保留", rows);
+      } catch (_cw) {}
+    }
+
+    /** 折叠副本后，把被丢掉的子任务 Done 行上的有效积分迁到保留 id，再撤掉重复记录 */
+    function retargetCollapsedClosedListSubStepDone(parentId, beforeSteps, afterSteps) {
+      if (!parentId || !Array.isArray(state.done) || !Array.isArray(beforeSteps) || !Array.isArray(afterSteps)) return;
+      if (beforeSteps.length !== afterSteps.length * 2) return;
+      const half = afterSteps.length;
+      for (let i = 0; i < half; i++) {
+        const kept = afterSteps[i];
+        const dropped = beforeSteps[i + half];
+        const keptId = kept && kept.id ? String(kept.id) : "";
+        const dropId = dropped && dropped.id ? String(dropped.id) : "";
+        if (!dropId || !keptId || dropId === keptId) continue;
+        const dropDoneId = closedListSubStepDoneId(parentId, dropId);
+        const keepDoneId = closedListSubStepDoneId(parentId, keptId);
+        const dropRow = state.done.find(function (d) { return d && String(d.id) === dropDoneId; });
+        let keepRow = state.done.find(function (d) { return d && String(d.id) === keepDoneId; });
+        if (dropRow && keepRow && dropRow.outcomeKind && dropRow.outcomeKind !== "neutral" && (!keepRow.outcomeKind || keepRow.outcomeKind === "neutral")) {
+          keepRow.outcomeKind = dropRow.outcomeKind;
+          if (dropRow.outcomeScore != null) keepRow.outcomeScore = dropRow.outcomeScore;
+          keepRow.updatedAt = Date.now();
+        } else if (dropRow && !keepRow && kept && kept.completed) {
+          dropRow.id = keepDoneId;
+          if (!dropRow.closedListMeta) dropRow.closedListMeta = { sourceId: parentId, subStepId: keptId };
+          dropRow.closedListMeta.sourceId = parentId;
+          dropRow.closedListMeta.subStepId = keptId;
+          keepRow = dropRow;
+        }
+        if (dropRow && keepRow && dropRow !== keepRow) {
+          state.done = state.done.filter(function (d) { return d !== dropRow; });
+          try { recordSyncTombstone(dropDoneId); } catch (_ts) {}
+        }
+      }
+    }
+
+    /** 启动或合并后：只折叠能确认的同步副本。不在渲染路径上跑。 */
+    function repairClosedListSubStepSyncDupesInState() {
+      if (!Array.isArray(state.closedList)) return false;
+      const pending = [];
+      const uncertain = [];
+      state.closedList.forEach(function (item) {
+        if (!item || item.id == null || !Array.isArray(item.subSteps) || item.subSteps.length < 2) return;
+        const before = parseClosedListSubStepList(item.subSteps);
+        const folded = foldConfirmedClosedListSubStepDupes(before);
+        if (folded.uncertain) {
+          uncertain.push({ id: String(item.id), count: before.length, reason: "same-sequence-unconfirmed" });
+        }
+        if (folded.steps.length === before.length) return;
+        pending.push({ item: item, before: before, after: folded.steps });
+      });
+      if (uncertain.length) noteClosedListSubStepDupeUncertain(uncertain);
+      if (!pending.length) return false;
+      const backupItems = pending.map(function (row) {
+        return { id: String(row.item.id), subSteps: row.item.subSteps.slice() };
+      });
+      if (!backupClosedListSubStepsBeforeDupeRepair(backupItems)) return false;
+      pending.forEach(function (row) {
+        row.item.subSteps = row.after
+          .map(serializeClosedListSubStepEntry)
+          .filter(function (x) { return x != null && x !== ""; });
+        if (row.after[0]) row.item.miniStep = row.after[0].text;
+        retargetCollapsedClosedListSubStepDone(row.item.id, row.before, row.after);
+        syncClosedListSubStepDoneRecords(row.item, { skipNotify: true });
+      });
+      return true;
     }
 
     /** pulse 曾只传截止期限字段；合并时从任一侧补全标题/子步骤，避免「胜出条」缺 text 覆盖完整条目 */
@@ -184326,6 +184554,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (out.completed && Number.isFinite(completedAt) && completedAt > 0) out.completedAt = completedAt;
         const updatedAt = Number(entry.updatedAt);
         if (Number.isFinite(updatedAt) && updatedAt > 0) out.updatedAt = updatedAt;
+        const restoredAt = Number(entry.restoredAt);
+        if (Number.isFinite(restoredAt) && restoredAt > 0) out.restoredAt = restoredAt;
         return out;
       }
       const text = String(entry ?? "").trim();
@@ -184346,6 +184576,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         }
         const updatedAt = Number(entry.updatedAt);
         if (Number.isFinite(updatedAt) && updatedAt > 0) out.updatedAt = updatedAt;
+        const restoredAt = Number(entry.restoredAt);
+        if (Number.isFinite(restoredAt) && restoredAt > 0) out.restoredAt = restoredAt;
         return out;
       }
       return text;
@@ -228495,7 +228727,13 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const steps = getClosedListSubStepsNormalized(item);
       const i = Number(index);
       if (!steps[i]) return;
-      steps[i] = { text: steps[i].text, completed: !Boolean(steps[i].completed) };
+      steps[i] = {
+        text: steps[i].text,
+        completed: !Boolean(steps[i].completed),
+        id: steps[i].id,
+        completedAt: steps[i].completedAt,
+        updatedAt: steps[i].updatedAt
+      };
       const todayLi = findTodayPlanClosedItemEl(taskId);
       const prevTodayRatio = readMainCardSubProgress(todayLi);
       persistClosedListSubSteps(taskId, steps, { skipTodayPlanPaint: true });
@@ -249293,6 +249531,9 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
      */
     function runStateRepairAndRolloverPass() {
       let repairChanged = false;
+      if (typeof repairClosedListSubStepSyncDupesInState === "function") {
+        if (repairClosedListSubStepSyncDupesInState()) repairChanged = true;
+      }
       if (typeof repairDoneListCompletedAtFromHabitMeta === "function") {
         if (repairDoneListCompletedAtFromHabitMeta()) repairChanged = true;
       }
@@ -254802,17 +255043,16 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         avoidance: normalizeClosedListAvoidance(base.avoidance)
       };
       if (Array.isArray(base.subSteps) && base.subSteps.length) {
+        /* 保留稳定 id / completedAt / updatedAt。旧逻辑把未完成行收成纯字符串，同步时对不上 id，会整表再追加一份。 */
         out.subSteps = base.subSteps
           .map(function (s) {
-            if (s && typeof s === "object" && !Array.isArray(s)) {
-              const text = String(s.text ?? "").trim();
-              if (!text) return null;
-              return s.completed ? { text: text, completed: true } : text;
-            }
-            const t = String(s ?? "").trim();
-            return t || null;
+            const parsed = parseClosedListSubStepStored(s);
+            if (!parsed.text) return null;
+            return serializeClosedListSubStepEntry(parsed);
           })
-          .filter(Boolean);
+          .filter(function (x) {
+            return x != null && x !== "";
+          });
       } else {
         const ms = String(out.miniStep || "").trim();
         if (ms) out.subSteps = [ms];
@@ -254821,6 +255061,9 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       else delete out.deadlineAt;
       return out;
     });
+    if (typeof repairClosedListSubStepSyncDupesInState === "function" && repairClosedListSubStepSyncDupesInState()) {
+      saveState({ lists: ["closedList", "done"] });
+    }
     repointStaleWeeklyPlanMirrorsInClosedList();
     if (migrateWeeklyPlanSprintBucketKeys()) {
       saveState();
