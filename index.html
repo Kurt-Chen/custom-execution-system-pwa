@@ -132036,7 +132036,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101o";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101p";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -184457,6 +184457,152 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       });
     }
 
+
+    function syncClosedListDayProgressUi() {
+      const filteredClosedListItems = getFilteredClosedListItemsForView();
+      if (closedListEmpty) {
+        closedListEmpty.style.display = filteredClosedListItems.length ? "none" : "block";
+      }
+      const closedProgress = countClosedListProgressUnits(filteredClosedListItems);
+      const closedDone = closedProgress.done;
+      const closedTotal = closedProgress.total;
+      const allClosedDone = closedTotal > 0 && closedDone === closedTotal;
+      const filledSegs =
+        closedTotal === 0
+          ? 0
+          : Math.min(
+              CLOSED_LIST_DAY_MAX_ITEMS,
+              Math.round((closedDone / closedTotal) * CLOSED_LIST_DAY_MAX_ITEMS)
+            );
+      if (closedListDayProgress) {
+        closedListDayProgress.setAttribute("aria-valuemax", String(CLOSED_LIST_DAY_MAX_ITEMS));
+        closedListDayProgress.querySelectorAll(".closed-list-day-progress__seg").forEach(function (el, i) {
+          el.classList.toggle("is-filled", i < filledSegs);
+        });
+        closedListDayProgress.classList.toggle("is-all-done", allClosedDone);
+        closedListDayProgress.setAttribute("aria-valuenow", String(filledSegs));
+        closedListDayProgress.setAttribute(
+          "aria-valuetext",
+          closedDone + "/" + closedTotal + " 已完成"
+        );
+      }
+    }
+
+    /** 添加后把焦点交回当前卡片的子任务输入框，方便连续添加 */
+    function resumeClosedListSubStepCreate(taskId) {
+      const card = findClosedListCardEl(taskId);
+      if (!card) return false;
+      const slot = card.querySelector(".weekly-plan-micro-add");
+      if (!slot) return false;
+      const trigger = slot.querySelector(".task-title-ix-create-trigger");
+      const inp = slot.querySelector("input.task-title-ix-create-input");
+      if (trigger && !trigger.hidden) trigger.click();
+      if (inp) {
+        inp.focus();
+        try {
+          const n = String(inp.value || "").length;
+          inp.setSelectionRange(n, n);
+        } catch (_caretErr) {}
+        return true;
+      }
+      return false;
+    }
+
+    function syncTodayPlanClosedItemAfterSubSteps(taskId) {
+      if (!todayPlanPanelExpanded) return;
+      const item = state.closedList.find(function (x) {
+        return x && String(x.id) === String(taskId);
+      });
+      const li = typeof findTodayPlanClosedItemEl === "function" ? findTodayPlanClosedItemEl(taskId) : null;
+      if (!item || !li) {
+        if (typeof paintTodayPlanPanel === "function") paintTodayPlanPanel();
+        return;
+      }
+      const steps = getClosedListSubStepsNormalized(item);
+      const toggle = li.querySelector(".today-plan-panel__sikao-sub-toggle");
+      if (steps.length && !toggle) {
+        paintTodayPlanPanel();
+        return;
+      }
+      if (!steps.length && toggle) {
+        paintTodayPlanPanel();
+        return;
+      }
+      const collapsed =
+        typeof isTodayPlanClosedSubCollapsed === "function" && isTodayPlanClosedSubCollapsed(taskId);
+      const oldSubs = li.querySelector(".today-plan-panel__sikao-subs");
+      const rowCount = oldSubs ? oldSubs.querySelectorAll(".today-plan-panel__sikao-sub").length : 0;
+      if (!collapsed && rowCount !== steps.length) {
+        if (oldSubs) oldSubs.remove();
+        if (steps.length && typeof buildTodayPlanClosedSubList === "function") {
+          li.appendChild(buildTodayPlanClosedSubList(String(taskId), steps));
+        }
+      }
+      if (typeof patchTodayPlanClosedItemSubUi === "function") {
+        patchTodayPlanClosedItemSubUi(taskId);
+      }
+    }
+
+    /**
+     * 只更新这一张 Closed List 卡片的子任务行、胶囊和进度。
+     * 添加输入框留在原节点上，避免整表 innerHTML 重建造成闪动和失焦。
+     */
+    function paintClosedListSubStepsLocal(taskId, opts) {
+      opts = opts || {};
+      const closedKanbanOn =
+        getWeeklyPlanShell() === "closed" &&
+        isSprintKanbanDesktopEnabled() &&
+        getSprintViewMode("closed") === "kanban";
+      if (closedKanbanOn) return false;
+      const item = state.closedList.find(function (x) {
+        return x && String(x.id) === String(taskId);
+      });
+      const oldLi = findClosedListCardEl(taskId);
+      if (!item || !oldLi || !oldLi.parentNode) return false;
+      const filtered = getFilteredClosedListItemsForView();
+      let index = -1;
+      for (let i = 0; i < filtered.length; i++) {
+        if (filtered[i] && String(filtered[i].id) === String(taskId)) {
+          index = i;
+          break;
+        }
+      }
+      if (index < 0) return false;
+      const listScroll = closedList ? closedList.scrollTop : 0;
+      const winY = window.scrollY || window.pageYOffset || 0;
+      const paneScrollHost = oldLi.querySelector(".closed-list-micro-pane");
+      const paneScroll = paneScrollHost ? paneScrollHost.scrollTop : 0;
+      const liveAdd = oldLi.querySelector(".weekly-plan-micro-add");
+      const liveInput = liveAdd && liveAdd.querySelector("input.task-title-ix-create-input");
+      const keepDraft = liveInput ? String(liveInput.value || "") : "";
+      const keepOpen = Boolean(
+        liveInput &&
+          liveInput.closest(".task-title-ix-create-row") &&
+          !liveInput.closest(".task-title-ix-create-row").hidden
+      );
+      /* 只重建这一张卡。子任务行必须用新监听，否则勾选会读到已卸下的旧面板。 */
+      const freshCard = taskItem(filtered[index], "closedList", index, filtered.length);
+      const freshPane = freshCard.querySelector(".closed-list-micro-pane");
+      if (liveAdd && freshPane && keepOpen) {
+        const freshAdd = freshPane.querySelector(".weekly-plan-micro-add");
+        if (freshAdd) freshAdd.replaceWith(liveAdd);
+      }
+      oldLi.replaceWith(freshCard);
+      if (freshPane) freshPane.scrollTop = paneScroll;
+      if (keepOpen && liveAdd) {
+        const inp = liveAdd.querySelector("input.task-title-ix-create-input");
+        if (inp) {
+          inp.value = keepDraft;
+          if (typeof taskTitleIxSetDraft === "function") taskTitleIxSetDraft(keepDraft);
+        }
+      }
+      if (closedList) closedList.scrollTop = listScroll;
+      window.scrollTo(0, winY);
+      syncClosedListDayProgressUi();
+      if (!opts.skipTodayPlanPaint) syncTodayPlanClosedItemAfterSubSteps(taskId);
+      return true;
+    }
+
     function persistClosedListSubSteps(taskId, entries, options) {
       const item = state.closedList.find((x) => x.id === taskId);
       if (!item) return;
@@ -184493,7 +184639,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const skipTodayPlanPaint = Boolean(options && options.skipTodayPlanPaint);
       if (skipTodayPlanPaint) todayPlanPanelSkipPaintOnce = true;
       try {
-        refreshClosedListLocalUi();
+        /* 子任务增删改只改当前卡片；整表重建会拆掉输入框并闪一下 */
+        const paintedLocal =
+          typeof paintClosedListSubStepsLocal === "function" &&
+          paintClosedListSubStepsLocal(taskId, {
+            parentChanged: parentChanged,
+            skipTodayPlanPaint: skipTodayPlanPaint
+          });
+        if (!paintedLocal) refreshClosedListLocalUi();
       } finally {
         if (skipTodayPlanPaint) todayPlanPanelSkipPaintOnce = false;
       }
@@ -196440,7 +196593,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
        * 避免保存瞬间整页 render(true) 卡顿。有 cloudPending 时仍必须刷。
        */
       if (
-        (reason === "save-edit" || reason === "cancel-edit") &&
+        (reason === "save-edit" || reason === "cancel-edit" || reason === "save-create") &&
         taskTitleIxSkipUnlockFullRender &&
         !cloudPending
       ) {
@@ -196759,6 +196912,8 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const placeholder = opts.placeholder || "";
       const onCommit = opts.onCommit;
       const onPasteMultiline = opts.onPasteMultiline;
+      const keepOpenAfterCommit = Boolean(opts.keepOpenAfterCommit);
+      const resumeTaskId = opts.resumeTaskId || "";
       const hostEl = opts.hostEl || null;
       /** lite：轻量文字触发 + 图标确认/取消（十二周年子任务等） */
       const isLite = opts.variant === "lite";
@@ -196893,7 +197048,20 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         }
         taskTitleIxDiagMark("stateUpdateMs", tState0);
         taskTitleIxEndSilent();
-        exitCreateLocal();
+        if (keepOpenAfterCommit) {
+          /* 连续添加：局部更新后输入框仍在，直接重新聚焦 */
+          if (inp.isConnected) {
+            inp.value = "";
+            beginCreate();
+          } else if (resumeTaskId && typeof resumeClosedListSubStepCreate === "function") {
+            resumeClosedListSubStepCreate(resumeTaskId);
+          } else {
+            exitCreateLocal();
+          }
+          taskTitleIxSkipUnlockFullRender = true;
+        } else {
+          exitCreateLocal();
+        }
         const tFlush0 =
           typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
         taskTitleIxUnlockAndFlush("save-create");
@@ -215709,7 +215877,9 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
               },
               onPasteMultiline: function (clipText) {
                 return tryAddClosedListSubStepsFromMultilinePaste(task.id, clipText);
-              }
+              },
+              keepOpenAfterCommit: true,
+              resumeTaskId: task.id
             });
           }
           /* 添加入口挂在 microPane 内，便于紧凑文字样式命中（勿落成宽粉框按钮） */
