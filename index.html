@@ -57803,6 +57803,19 @@
       min-width: 0;
     }
 
+    .done-subtask-tag {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 16px;
+      color: #1d4ed8;
+      background: #dbeafe;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
     /* Done：行首「【xxx】」→ 左侧彩色 pill（宽度随文案；极窄时可在 pill 内换行），正文从右侧起单行省略 */
     ul.app-done-time-timeline .done-entry-pill {
       flex: 0 1 auto;
@@ -131980,7 +131993,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101g";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101h";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -149393,6 +149406,12 @@
         out.closedListMeta = {
           sourceId: item.closedListMeta.sourceId != null ? String(item.closedListMeta.sourceId) : ""
         };
+        if (item.closedListMeta.subStepId != null && String(item.closedListMeta.subStepId).trim()) {
+          out.closedListMeta.subStepId = String(item.closedListMeta.subStepId).trim();
+        }
+        if (item.closedListMeta.parentText != null && String(item.closedListMeta.parentText)) {
+          out.closedListMeta.parentText = String(item.closedListMeta.parentText);
+        }
       }
       if (item.memoMeta && typeof item.memoMeta === "object") {
         out.memoMeta = {
@@ -166593,20 +166612,49 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const loc = Array.isArray(locSteps) ? locSteps : [];
       const rem = Array.isArray(remSteps) ? remSteps : [];
       const byKey = new Map();
+      function keyOf(parsed) {
+        if (parsed && parsed.id) return "id:" + String(parsed.id);
+        return "text:" + String(parsed && parsed.text || "").trim().toLowerCase();
+      }
+      function mergePair(cur, parsed) {
+        const curTs = Number(cur.updatedAt) || 0;
+        const nextTs = Number(parsed.updatedAt) || 0;
+        const id = parsed.id || cur.id;
+        if (curTs || nextTs) {
+          const newer = nextTs > curTs ? parsed : cur;
+          const older = newer === parsed ? cur : parsed;
+          const out = {
+            text: String(newer.text || older.text || "").trim(),
+            completed: Boolean(newer.completed)
+          };
+          if (id) out.id = id;
+          if (out.completed) {
+            const ca = Number(newer.completedAt) || Number(older.completedAt) || 0;
+            if (ca > 0) out.completedAt = ca;
+          }
+          out.updatedAt = Math.max(curTs, nextTs);
+          return out;
+        }
+        const out = {
+          text: String(parsed.text || cur.text || "").trim(),
+          completed: Boolean(parsed.completed || cur.completed)
+        };
+        if (id) out.id = id;
+        const ca = Number(parsed.completedAt) || Number(cur.completedAt) || 0;
+        if (out.completed && ca > 0) out.completedAt = ca;
+        return out;
+      }
       function ingest(entry) {
         const parsed = parseClosedListSubStepStored(entry);
         const text = String(parsed.text || "").trim();
         if (!text) return;
-        const key = text.toLowerCase();
+        const key = keyOf(parsed);
         const cur = byKey.get(key);
         if (!cur) {
-          byKey.set(key, { text: text, completed: Boolean(parsed.completed) });
+          byKey.set(key, parsed);
           return;
         }
-        byKey.set(key, {
-          text: text || cur.text,
-          completed: Boolean(parsed.completed || cur.completed)
-        });
+        byKey.set(key, mergePair(cur, parsed));
       }
       rem.forEach(ingest);
       loc.forEach(ingest);
@@ -183285,11 +183333,21 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return newItem;
     }
 
+    function isClosedListSubStepDoneRecord(item) {
+      return Boolean(item && item.closedListMeta && item.closedListMeta.subStepId);
+    }
+
+    function closedListSubStepDoneId(parentId, subStepId) {
+      return "clsub:" + String(parentId) + ":" + String(subStepId);
+    }
+
     function removeClosedListDoneCopy(sourceId, opts) {
       const skipNotify = opts && opts.skipNotify;
       const removed = [];
       state.done = state.done.filter(function (item) {
+        /* 主任务镜像不含 subStepId；子任务 Done 由 syncClosedListSubStepDoneRecords 单独维护 */
         if (!(item && item.closedListMeta && item.closedListMeta.sourceId === sourceId)) return true;
+        if (item.closedListMeta.subStepId) return true;
         removed.push(item);
         return false;
       });
@@ -183345,6 +183403,127 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         } catch (_clAdd) {}
       }
       return newItem;
+    }
+
+    /**
+     * 子任务完成 → Done：稳定 id = clsub:主任务:子任务。
+     * 只给带 completedAt 的本次完成写记录，避免把历史已勾选子任务一次性补进 Done。
+     * 取消勾选或删除子任务时撤掉对应行并 tombstone，重复勾选不会再插一条。
+     */
+    function syncClosedListSubStepDoneRecords(item, opts) {
+      if (!item || item.id == null || !Array.isArray(state.done)) return false;
+      const skipNotify = opts && opts.skipNotify;
+      const parentId = String(item.id);
+      const steps = getClosedListSubStepsNormalized(item);
+      const keepIds = Object.create(null);
+      let changed = false;
+      steps.forEach(function (step) {
+        if (!step || !step.completed || !step.id || !step.completedAt) return;
+        const subId = String(step.id);
+        const doneId = closedListSubStepDoneId(parentId, subId);
+        keepIds[doneId] = true;
+        const text = "【Closed List】" + String(step.text || "");
+        let existing = state.done.find(function (d) {
+          return d && String(d.id) === doneId;
+        });
+        if (!existing) {
+          existing = state.done.find(function (d) {
+            return (
+              d &&
+              d.closedListMeta &&
+              String(d.closedListMeta.sourceId) === parentId &&
+              String(d.closedListMeta.subStepId || "") === subId
+            );
+          });
+        }
+        if (existing) {
+          keepIds[String(existing.id)] = true;
+          if (String(existing.text || "") !== text) {
+            existing.text = text;
+            existing.updatedAt = Date.now();
+            changed = true;
+          }
+          if (!existing.closedListMeta) existing.closedListMeta = { sourceId: parentId, subStepId: subId };
+          existing.closedListMeta.sourceId = parentId;
+          existing.closedListMeta.subStepId = subId;
+          existing.closedListMeta.parentText = String(item.text || "");
+          return;
+        }
+        const row = {
+          id: doneId,
+          text: text,
+          completedAt: Number(step.completedAt) || Date.now(),
+          updatedAt: Date.now(),
+          closedListMeta: {
+            sourceId: parentId,
+            subStepId: subId,
+            parentText: String(item.text || "")
+          }
+        };
+        state.done.unshift(row);
+        changed = true;
+        maybeQueueDoneCelebrateAfterLocalUnshift(row, { skipNotify: skipNotify });
+        if (!skipNotify && typeof notifyAliyunDoneRealUpsert === "function") {
+          try {
+            notifyAliyunDoneRealUpsert("closedList-sub", row);
+          } catch (_clSubAdd) {}
+        }
+      });
+      const removed = [];
+      state.done = state.done.filter(function (d) {
+        if (!isClosedListSubStepDoneRecord(d)) return true;
+        if (String(d.closedListMeta.sourceId) !== parentId) return true;
+        const sid = String(d.closedListMeta.subStepId);
+        if (keepIds[String(d.id)] || keepIds[closedListSubStepDoneId(parentId, sid)]) return true;
+        removed.push(d);
+        return false;
+      });
+      if (removed.length) {
+        changed = true;
+        removed.forEach(function (it) {
+          if (!it || it.id == null) return;
+          try {
+            recordSyncTombstone(it.id);
+          } catch (_clSubTs) {}
+          if (!skipNotify && typeof notifyAliyunDoneRealTombstone === "function") {
+            try {
+              notifyAliyunDoneRealTombstone("closedList-sub-remove", it.id, it);
+            } catch (_clSubRm) {}
+          }
+        });
+      }
+      return changed;
+    }
+
+    /** 刷新或同步后：子任务已取消或已删除时，去掉残留 Done，不补历史记录 */
+    function reconcileClosedListSubStepDoneRecords() {
+      if (!Array.isArray(state.done) || !Array.isArray(state.closedList)) return false;
+      const live = Object.create(null);
+      state.closedList.forEach(function (item) {
+        if (!item || item.id == null) return;
+        getClosedListSubStepsNormalized(item).forEach(function (step) {
+          if (step && step.completed && step.id) {
+            live[closedListSubStepDoneId(item.id, step.id)] = true;
+            live[String(item.id) + ":" + String(step.id)] = true;
+          }
+        });
+      });
+      const removed = [];
+      state.done = state.done.filter(function (d) {
+        if (!isClosedListSubStepDoneRecord(d) || d.closedListMeta.sourceId == null) return true;
+        const key = String(d.closedListMeta.sourceId) + ":" + String(d.closedListMeta.subStepId);
+        if (live[String(d.id)] || live[key]) return true;
+        removed.push(d);
+        return false;
+      });
+      if (!removed.length) return false;
+      removed.forEach(function (it) {
+        if (!it || it.id == null) return;
+        try {
+          recordSyncTombstone(it.id);
+        } catch (_clSubRecTs) {}
+      });
+      return true;
     }
 
     function removeMemoDoneCopy(sourceId, opts) {
@@ -183455,7 +183634,12 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         }
         closedKeep[sid] = true;
         const existing = state.done.find(function (d) {
-          return d && d.closedListMeta && String(d.closedListMeta.sourceId) === sid;
+          return (
+            d &&
+            d.closedListMeta &&
+            String(d.closedListMeta.sourceId) === sid &&
+            !d.closedListMeta.subStepId
+          );
         });
         if (existing) return;
         syncClosedListToDone(item, { skipNotify: true });
@@ -183465,6 +183649,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const removedDismissed = [];
       state.done = state.done.filter(function (d) {
         if (!d || !d.closedListMeta || d.closedListMeta.sourceId == null) return true;
+        if (d.closedListMeta.subStepId) return true;
         const sid = String(d.closedListMeta.sourceId);
         if (closedDismissed[sid] || closedForeignMirrorSkip[sid]) {
           removedDismissed.push(d);
@@ -183505,6 +183690,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         return Boolean(memoKeep[String(d.memoMeta.sourceId)]);
       });
       if (state.done.length !== beforeMemo) changed = true;
+      if (reconcileClosedListSubStepDoneRecords()) changed = true;
       return changed;
     }
 
@@ -183693,8 +183879,15 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       if (!item) return;
       const subStepsNorm = getClosedListSubStepsNormalized(item);
       if (subStepsNorm.length > 0) {
-        subStepsNorm.forEach(function (s) {
-          s.completed = Boolean(checked);
+        const stampedParentSteps = stampClosedListSubStepEntries(
+          subStepsNorm,
+          subStepsNorm.map(function (s) {
+            return { text: s.text, completed: Boolean(checked), id: s.id };
+          })
+        );
+        subStepsNorm.length = 0;
+        stampedParentSteps.forEach(function (s) {
+          subStepsNorm.push(s);
         });
         item.subSteps = subStepsNorm
           .map(serializeClosedListSubStepEntry)
@@ -183702,6 +183895,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             return x != null && x !== "";
           });
         item.miniStep = subStepsNorm[0] ? subStepsNorm[0].text : "";
+        syncClosedListSubStepDoneRecords(item);
       }
       const mirrorJustAttached = tryAttachMirrorFromClosedListText(item);
       if (item.mirrorOf && item.mirrorOf.kind === "anniversaryTw") {
@@ -183760,6 +183954,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         clearClosedListDoneMirrorDismiss(item);
         removeClosedListDoneCopy(item.id);
       }
+      syncClosedListSubStepDoneRecords(item);
       /* 抬高 updatedAt，避免跨端 LWW / Lists 域合并时本机完成态被旧副本盖回 */
       stampEntityRevision(item);
       const mo = item.mirrorOf;
@@ -183815,17 +184010,73 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
     function parseClosedListSubStepStored(entry) {
       if (entry && typeof entry === "object" && !Array.isArray(entry)) {
         const text = String(entry.text ?? "").trim();
-        return { text: text, completed: Boolean(entry.completed) };
+        const out = { text: text, completed: Boolean(entry.completed) };
+        if (entry.id != null && String(entry.id).trim()) out.id = String(entry.id).trim();
+        const completedAt = Number(entry.completedAt);
+        if (out.completed && Number.isFinite(completedAt) && completedAt > 0) out.completedAt = completedAt;
+        const updatedAt = Number(entry.updatedAt);
+        if (Number.isFinite(updatedAt) && updatedAt > 0) out.updatedAt = updatedAt;
+        return out;
       }
       const text = String(entry ?? "").trim();
       return { text: text, completed: false };
     }
 
     function serializeClosedListSubStepEntry(entry) {
-      const text = String(entry.text || "").trim();
+      const text = String(entry && entry.text || "").trim();
       if (!text) return null;
-      if (entry.completed) return { text: text, completed: true };
+      const id = entry && entry.id != null ? String(entry.id).trim() : "";
+      /* 有稳定 id 或已完成时写成对象，避免下次落盘丢掉 Done 关联 */
+      if (entry.completed || id) {
+        const out = { text: text, completed: Boolean(entry.completed) };
+        if (id) out.id = id;
+        if (entry.completed) {
+          const completedAt = Number(entry.completedAt);
+          if (Number.isFinite(completedAt) && completedAt > 0) out.completedAt = completedAt;
+        }
+        const updatedAt = Number(entry.updatedAt);
+        if (Number.isFinite(updatedAt) && updatedAt > 0) out.updatedAt = updatedAt;
+        return out;
+      }
       return text;
+    }
+
+    function newClosedListSubStepId() {
+      return "ss" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    }
+
+    /** 勾选变化时补稳定 id，并只在本次新完成时写入 completedAt */
+    function stampClosedListSubStepEntries(prevSteps, nextSteps) {
+      const prev = Array.isArray(prevSteps) ? prevSteps : [];
+      const prevById = Object.create(null);
+      prev.forEach(function (step) {
+        if (step && step.id) prevById[String(step.id)] = step;
+      });
+      const now = Date.now();
+      return (Array.isArray(nextSteps) ? nextSteps : []).map(function (step, idx) {
+        const incomingId = step && step.id != null ? String(step.id).trim() : "";
+        const prevStep = (incomingId && prevById[incomingId]) || prev[idx] || null;
+        const id = incomingId || (prevStep && prevStep.id) || newClosedListSubStepId();
+        const completed = Boolean(step && step.completed);
+        const was = Boolean(prevStep && prevStep.completed);
+        const out = { text: String(step && step.text || "").trim(), completed: completed, id: id };
+        if (completed) {
+          if (was) {
+            const kept = prevStep && Number(prevStep.completedAt);
+            if (Number.isFinite(kept) && kept > 0) out.completedAt = kept;
+            const keptUp = prevStep && Number(prevStep.updatedAt);
+            if (Number.isFinite(keptUp) && keptUp > 0) out.updatedAt = keptUp;
+          } else {
+            out.completedAt = now;
+            out.updatedAt = now;
+          }
+        } else if (was) {
+          out.updatedAt = now;
+        } else if (prevStep && prevStep.updatedAt) {
+          out.updatedAt = prevStep.updatedAt;
+        }
+        return out;
+      });
     }
 
     function getClosedListSubStepsNormalized(task) {
@@ -184025,6 +184276,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       arr = arr.filter(function (e) {
         return Boolean(e.text);
       });
+      arr = stampClosedListSubStepEntries(getClosedListSubStepsNormalized(item), arr);
       if (!arr.length) {
         delete item.subSteps;
         item.miniStep = "";
@@ -184036,8 +184288,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         item.miniStep = arr[0].text;
       }
       const parentChanged = syncClosedListParentCompleteFromSubSteps(item);
+      const subDoneChanged = syncClosedListSubStepDoneRecords(item);
       const lists = ["closedList"];
-      if (parentChanged) lists.push("done");
+      if (parentChanged || subDoneChanged) lists.push("done");
       if (item.mirrorOf && item.mirrorOf.kind === "weeklyPlan") lists.push("weeklyPlan");
       const prevClosedRatio = readMainCardSubProgress(findClosedListCardEl(taskId));
       const prevTodayLi =
@@ -184050,6 +184303,9 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         refreshClosedListLocalUi();
       } finally {
         if (skipTodayPlanPaint) todayPlanPanelSkipPaintOnce = false;
+      }
+      if ((parentChanged || subDoneChanged) && typeof refreshDoneListVisibilityOnly === "function") {
+        refreshDoneListVisibilityOnly();
       }
       const nextRatio = getClosedListSubProgressRatio(item);
       applyMainCardSubProgress(findClosedListCardEl(taskId), nextRatio, {
@@ -184085,7 +184341,13 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         if (v) item.subSteps = [v];
         else delete item.subSteps;
       } else {
-        norm[0] = { text: v, completed: norm[0].completed };
+        norm[0] = {
+          text: v,
+          completed: norm[0].completed,
+          id: norm[0].id,
+          completedAt: norm[0].completedAt,
+          updatedAt: norm[0].updatedAt
+        };
         item.subSteps = norm
           .map(serializeClosedListSubStepEntry)
           .filter(function (x) {
@@ -184098,8 +184360,12 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           .filter(Boolean);
         item.miniStep = nonempty[0] || "";
       }
-      saveState({ lists: ["closedList"] });
+      const miniDoneChanged = syncClosedListSubStepDoneRecords(item);
+      saveState({ lists: miniDoneChanged ? ["closedList", "done"] : ["closedList"] });
       refreshClosedListLocalUi();
+      if (miniDoneChanged && typeof refreshDoneListVisibilityOnly === "function") {
+        refreshDoneListVisibilityOnly();
+      }
     }
 
     function updateClosedListDeadline(id, msOrNull) {
@@ -194784,6 +195050,33 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       }
       if (task.closedListMeta) {
         const item = state.closedList.find((x) => x.id === task.closedListMeta.sourceId);
+        if (item && task.closedListMeta.subStepId) {
+          const steps = getClosedListSubStepsNormalized(item);
+          const subId = String(task.closedListMeta.subStepId);
+          const hit = steps.findIndex(function (s) {
+            return s && String(s.id || "") === subId;
+          });
+          if (hit >= 0) {
+            const next = stampClosedListSubStepEntries(steps, steps.map(function (s, i) {
+              return {
+                text: s.text,
+                id: s.id,
+                completed: i === hit ? false : Boolean(s.completed)
+              };
+            }));
+            item.subSteps = next.map(serializeClosedListSubStepEntry).filter(function (x) {
+              return x != null && x !== "";
+            });
+            syncClosedListParentCompleteFromSubSteps(item);
+            syncClosedListSubStepDoneRecords(item);
+          }
+          state.done = state.done.filter(function (d) {
+            return !(d && String(d.id) === String(task.id));
+          });
+          saveState({ lists: ["closedList", "done"] });
+          render();
+          return;
+        }
         if (item) {
           item.completed = false;
           delete item.completedAt;
@@ -195228,7 +195521,30 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
          * 从时间轴删除封闭清单镜像：不取消封闭清单勾选。
          * 打 doneMirrorDismissed，避免 Lists 拉取后把同一条再补回时间轴。
          */
-        if (
+        if (task.closedListMeta && task.closedListMeta.subStepId) {
+          const srcSub = state.closedList.find(function (x) {
+            return x && String(x.id) === String(task.closedListMeta.sourceId);
+          });
+          if (srcSub) {
+            const steps = getClosedListSubStepsNormalized(srcSub);
+            const subId = String(task.closedListMeta.subStepId);
+            const next = stampClosedListSubStepEntries(
+              steps,
+              steps.map(function (s) {
+                return {
+                  text: s.text,
+                  id: s.id,
+                  completed: String(s.id || "") === subId ? false : Boolean(s.completed)
+                };
+              })
+            );
+            srcSub.subSteps = next.map(serializeClosedListSubStepEntry).filter(function (x) {
+              return x != null && x !== "";
+            });
+            syncClosedListParentCompleteFromSubSteps(srcSub);
+            syncClosedListSubStepDoneRecords(srcSub);
+          }
+        } else if (
           (task.closedListMeta && task.closedListMeta.sourceId != null) ||
           String(task.text || "").indexOf("【Closed List】") === 0
         ) {
@@ -195238,6 +195554,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       if (listName === "closedList") {
         /** 含 mirrorOf 的镜像：仅删封闭清单行，不删周计划/十二周年源任务 */
         removeClosedListDoneCopy(task.id);
+        state.done = state.done.filter(function (d) {
+          if (!isClosedListSubStepDoneRecord(d)) return true;
+          if (String(d.closedListMeta.sourceId) !== String(task.id)) return true;
+          try {
+            recordSyncTombstone(d.id);
+          } catch (_clDelSub) {}
+          return false;
+        });
       }
       if (listName === "memo") {
         removeMemoDoneCopy(task.id);
@@ -214150,6 +214474,17 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       }
     }
 
+    function appendClosedListSubStepDoneTag(host, task, textEl) {
+      if (!host || !task || !task.closedListMeta || !task.closedListMeta.subStepId) return;
+      const tag = document.createElement("span");
+      tag.className = "done-subtask-tag";
+      tag.textContent = "子任务";
+      const parentText = String(task.closedListMeta.parentText || "").trim();
+      if (parentText) tag.title = parentText;
+      if (textEl && parentText) textEl.title = parentText;
+      host.appendChild(tag);
+    }
+
     function taskItem(task, listName, index, listTotal, doneCelebrateGlyph, doneRowOpts) {
       const li = document.createElement("li");
       if (listName === "done") {
@@ -214396,6 +214731,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
             }
           }
           main.appendChild(textEl);
+          appendClosedListSubStepDoneTag(main, task, textEl);
         } else {
           const metaStack = document.createElement("div");
           metaStack.className = "done-compact-meta-stack";
@@ -214446,6 +214782,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
             }
           }
           taskLine.appendChild(textEl);
+          appendClosedListSubStepDoneTag(taskLine, task, textEl);
           rememberDoneTimelineTaskTextFull(textEl);
           // 90 天提示仅挂在性质/分值区（block），避免与任务行旁再插一条重复
           /* 分隔符规则：仅「选择 › 结果」；分数/分类/任务名之间不加分隔符（含 Neutral） */
@@ -214457,6 +214794,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
             main.appendChild(metaStack);
           } else {
             main.appendChild(textEl);
+            appendClosedListSubStepDoneTag(main, task, textEl);
           }
         }
 
@@ -214851,7 +215189,8 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
 
           function collectSubStepsFromPanel() {
             const rows = microPane.querySelectorAll(".weekly-plan-micro-item");
-            return Array.prototype.map.call(rows, function (row) {
+            const prevSteps = getClosedListSubStepsNormalized(task);
+            return Array.prototype.map.call(rows, function (row, rowIdx) {
               const inp = row.querySelector("input.weekly-plan-micro-text");
               const disp = row.querySelector(".weekly-plan-micro-text-display");
               const cb = row.querySelector('input[type="checkbox"]');
@@ -214863,9 +215202,11 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
               } else if (inp) {
                 text = String(inp.value || "");
               }
+              const prev = prevSteps[rowIdx];
               return {
                 text: text,
-                completed: Boolean(cb && cb.checked)
+                completed: Boolean(cb && cb.checked),
+                id: prev && prev.id ? prev.id : undefined
               };
             });
           }
@@ -215866,6 +216207,9 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
         return "wp:" + String(wpMeta.taskId) + microPart;
       }
       const clMeta = task && task.closedListMeta;
+      if (clMeta && clMeta.sourceId && clMeta.subStepId) {
+        return "clsub:" + String(clMeta.sourceId) + ":" + String(clMeta.subStepId);
+      }
       if (clMeta && clMeta.sourceId) {
         const clItem = (state.closedList || []).find(function (x) {
           return x && x.id === clMeta.sourceId;
@@ -216101,6 +216445,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
       const removed = [];
       state.done = state.done.filter(function (d) {
         if (!d || !d.closedListMeta || d.closedListMeta.sourceId == null) return true;
+        if (d.closedListMeta.subStepId) return true;
         if (!foreignSids[String(d.closedListMeta.sourceId)]) return true;
         removed.push(d);
         return false;
@@ -221617,7 +221962,7 @@ const SPRINT_FINISH_CLOSE_LOOP_TITLE = "不断地「闭合任务回路」 ➫ �
           return;
         }
         const clMeta = d && d.closedListMeta;
-        if (!clMeta || !clMeta.sourceId) return;
+        if (!clMeta || !clMeta.sourceId || clMeta.subStepId) return;
         const clItem = (state.closedList || []).find(function (x) {
           return x && x.id === clMeta.sourceId;
         });
