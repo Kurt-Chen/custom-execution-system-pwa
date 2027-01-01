@@ -132036,7 +132036,7 @@
     }
 
     /** 须与 sw.js 内 CACHE_NAME 一致；部分浏览器 fetch sw.js 失败时角标仍显示版本号 */
-    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101n";
+    const APP_CACHE_NAME_FOR_BADGE = "exec-system-pwa-v20270101o";
     try {
       window.__APP_CACHE_NAME_FOR_BADGE = APP_CACHE_NAME_FOR_BADGE;
     } catch (_badgeWinErr) {}
@@ -156794,7 +156794,8 @@
             continue;
           }
           const sid = String(task.id);
-          if ((Number(tombs[sid]) || 0) > 0) {
+          const taskTombAt = Number(tombs[sid]) || 0;
+          if (taskTombAt > 0 && !syncTombstoneBeatenByRecord(task, taskTombAt)) {
             out.strippedIds.push(sid);
             out.strippedCount += 1;
             changed = true;
@@ -156809,10 +156810,9 @@
                 typeof weeklyPlanMicroTombstoneId === "function"
                   ? weeklyPlanMicroTombstoneId(mid)
                   : mid;
-              return !(
-                (Number(tombs[microTombKey]) || 0) > 0 ||
-                (Number(tombs[mid]) || 0) > 0
-              );
+              const microTombAt = Math.max(Number(tombs[microTombKey]) || 0, Number(tombs[mid]) || 0);
+              if (!(microTombAt > 0)) return true;
+              return syncTombstoneBeatenByRecord(m, microTombAt);
             });
             if (task.microTasks.length !== beforeMicros) {
               changed = true;
@@ -161873,6 +161873,13 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         typeof omitTombstonedIdRecords === "function"
           ? omitTombstonedIdRecords(trashMerged, tsForOmit)
           : trashMerged;
+      let tsAfterRestore = tsForOmit;
+      if (typeof dropTombstonesBeatenByRecords === "function") {
+        tsAfterRestore = dropTombstonesBeatenByRecords(tsAfterRestore, closedOut);
+        tsAfterRestore = dropTombstonesBeatenByRecords(tsAfterRestore, memoOut);
+        tsAfterRestore = dropTombstonesBeatenByRecords(tsAfterRestore, hatersOut);
+        tsAfterRestore = dropTombstonesBeatenByRecords(tsAfterRestore, trashOut);
+      }
       const mergedSliceForIds = {
         closedList: closedOut,
         memo: memoOut,
@@ -161880,7 +161887,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         trash: trashOut
       };
       const tsScoped = aliyunListsRealScopeTombstonesForEnvelope(
-        tsForOmit,
+        tsAfterRestore,
         localTs,
         loc,
         rem,
@@ -161925,6 +161932,22 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             ? mergeSyncTombstoneMaps(state.syncTombstones, slice.tombstones)
             : Object.assign({}, state.syncTombstones || {}, slice.tombstones);
         aliyunListsRealEnforceLocalTombstoneCap();
+      }
+      /* 合并会把云端旧墓碑并回；恢复修订更新的活记录要清掉这些墓碑 */
+      if (state.syncTombstones && typeof state.syncTombstones === "object") {
+        const liveRestored = []
+          .concat(Array.isArray(state.closedList) ? state.closedList : [])
+          .concat(Array.isArray(state.memo) ? state.memo : [])
+          .concat(Array.isArray(state.hatersDoubtersLog) ? state.hatersDoubtersLog : [])
+          .concat(Array.isArray(state.trash) ? state.trash : []);
+        for (let ri = 0; ri < liveRestored.length; ri++) {
+          const rec = liveRestored[ri];
+          if (!rec || rec.id == null) continue;
+          const rid = String(rec.id);
+          if (syncTombstoneBeatenByRecord(rec, state.syncTombstones[rid])) {
+            delete state.syncTombstones[rid];
+          }
+        }
       }
       /* Lists 源合入后补齐 Closed/Memo → Done 镜像（他端仅拉 Lists 也能看到 Done） */
       try {
@@ -166938,15 +166961,49 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return out;
     }
 
+    /** 恢复写入的修订时间。只用 updatedAt / restoredAt，避免 createdAt 把旧删除顶掉。 */
+    function trashRestoreRevisionMs(item) {
+      if (!item || typeof item !== "object") return 0;
+      return Math.max(Number(item.restoredAt) || 0, Number(item.updatedAt) || 0);
+    }
+
+    function syncTombstoneBeatenByRecord(item, tombAt) {
+      const rev = trashRestoreRevisionMs(item);
+      const tomb = Number(tombAt) || 0;
+      return rev > 0 && tomb > 0 && rev > tomb;
+    }
+
     function omitTombstonedIdRecords(arr, tombstones) {
       return mergeDetailCall("omitTombstonedIdRecords", function () {
       if (!Array.isArray(arr)) return [];
       const ts = tombstones && typeof tombstones === "object" ? tombstones : {};
       return arr.filter((item) => {
         if (!item || item.id == null) return false;
-        return !Object.prototype.hasOwnProperty.call(ts, String(item.id));
+        const sid = String(item.id);
+        if (!Object.prototype.hasOwnProperty.call(ts, sid)) return true;
+        /* 恢复晚于删除墓碑时保留；否则旧云端副本仍按墓碑剔除 */
+        return syncTombstoneBeatenByRecord(item, ts[sid]);
       });
       });
+    }
+
+    /** 活记录的恢复时间新于墓碑时，丢掉这条过期删除标记，避免下一轮合并再删。 */
+    function dropTombstonesBeatenByRecords(tombstones, records) {
+      const src = tombstones && typeof tombstones === "object" ? tombstones : {};
+      const out = {};
+      Object.keys(src).forEach(function (k) {
+        const v = Number(src[k]);
+        if (Number.isFinite(v) && v > 0) out[k] = v;
+      });
+      const arr = Array.isArray(records) ? records : [];
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        if (!item || item.id == null) continue;
+        const sid = String(item.id);
+        if (!out[sid]) continue;
+        if (syncTombstoneBeatenByRecord(item, out[sid])) delete out[sid];
+      }
+      return out;
     }
 
     /** 习惯桥接周最低（静坐/NSDR/站桩）用户删除后禁止 hygiene 再种 */
@@ -167377,32 +167434,89 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       return Array.isArray(arr) && arr.some((x) => x && x.id === id);
     }
 
-    function restoreTrashEntry(trashId) {
+    let trashRestoreInFlightId = "";
+
+    function stampTrashRestorePayload(payload) {
+      if (!payload || typeof payload !== "object") return payload;
+      const now = Date.now();
+      payload.restoredAt = now;
+      payload.updatedAt = now;
+      ["subSteps", "subs", "microTasks", "chapters"].forEach(function (key) {
+        if (!Array.isArray(payload[key])) return;
+        payload[key].forEach(function (child) {
+          if (!child || typeof child !== "object") return;
+          child.restoredAt = now;
+          child.updatedAt = now;
+        });
+      });
+      return payload;
+    }
+
+    function clearTrashRestorePayloadTombstones(payload, sourceList) {
+      if (!payload || typeof payload !== "object") return;
+      if (payload.id != null) {
+        clearSyncTombstone(payload.id);
+        if (
+          sourceList === "weeklyPlanMicro" &&
+          typeof weeklyPlanMicroTombstoneId === "function"
+        ) {
+          clearSyncTombstone(weeklyPlanMicroTombstoneId(payload.id));
+        }
+      }
+      ["subSteps", "subs", "microTasks", "chapters"].forEach(function (key) {
+        if (!Array.isArray(payload[key])) return;
+        payload[key].forEach(function (child) {
+          if (!child || child.id == null) return;
+          clearSyncTombstone(child.id);
+          if (key === "microTasks" && typeof weeklyPlanMicroTombstoneId === "function") {
+            clearSyncTombstone(weeklyPlanMicroTombstoneId(child.id));
+          }
+        });
+      });
+    }
+
+    function insertRestoredListItem(arr, item, indexOpt) {
+      if (!Array.isArray(arr) || !item) return;
+      const ix = Number(indexOpt);
+      if (Number.isFinite(ix) && ix >= 0 && ix <= arr.length) arr.splice(ix, 0, item);
+      else arr.unshift(item);
+    }
+
+    async function persistTrashRestoreNow(reason) {
+      saveState();
+      flushLocalPersistedState(reason || "trash-restore");
+      if (statePersistQueue) await statePersistQueue;
+    }
+
+    async function restoreTrashEntry(trashId) {
       purgeExpiredTrash();
       const tid = String(trashId || "");
       const ix = state.trash.findIndex((x) => x && String(x.id) === tid);
       if (ix === -1) return false;
+      if (trashRestoreInFlightId) return false;
+      trashRestoreInFlightId = tid;
       const ent = state.trash[ix];
       const sl = ent.sourceList;
       const p = ent.payload;
       const m = ent.meta || {};
       if (!p || typeof p !== "object") {
+        trashRestoreInFlightId = "";
         alert("记录损坏，无法恢复。");
         return false;
       }
 
-      function okRemoveTrash() {
-        if (ent && ent.id != null) recordSyncTombstone(ent.id);
-        state.trash.splice(ix, 1);
-      }
+      /* 先写回任务并落盘，成功后再移除垃圾箱，避免恢复后两边都空 */
+      function okRemoveTrash() {}
 
       try {
+        stampTrashRestorePayload(p);
+        clearTrashRestorePayloadTombstones(p, sl);
         if (sl === "done") {
           if (listHasId(state.done, p.id)) {
             alert("My Done 中已存在相同条目。");
             return false;
           }
-          state.done.unshift(p);
+          insertRestoredListItem(state.done, p, m.index);
           okRemoveTrash();
           if (p.habitMeta && p.habitMeta.date) {
             if (p.habitMeta.key === "dailyThreeWins") {
@@ -167422,20 +167536,16 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               entry.checkins = Array.from(new Set(entry.checkins)).sort();
             }
           }
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "memo") {
           if (listHasId(state.memo, p.id)) {
             alert("备忘录中已存在相同条目。");
             return false;
           }
-          state.memo.unshift(p);
+          insertRestoredListItem(state.memo, p, m.index);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "closedList") {
           if (listHasId(state.closedList, p.id)) {
@@ -167453,22 +167563,18 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             alert("Closed List 每天最多 " + CLOSED_LIST_DAY_MAX_ITEMS + " 条，请先删除一条再恢复。");
             return false;
           }
-          state.closedList.unshift(p);
+          insertRestoredListItem(state.closedList, p, m.index);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "dailyWin") {
           if (listHasId(state.dailyWin, p.id)) {
             alert("Daily Win 中已存在相同条目。");
             return false;
           }
-          state.dailyWin.unshift(p);
+          insertRestoredListItem(state.dailyWin, p, m.index);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "stopDoing") {
           if (listHasId(state.stopDoing, p.id)) {
@@ -167477,9 +167583,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           }
           state.stopDoing.push(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "notToDo") {
           if (listHasId(state.notToDo, p.id)) {
@@ -167488,20 +167592,16 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           }
           state.notToDo.push(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "hatersDoubtersLog") {
           if (listHasId(state.hatersDoubtersLog, p.id)) {
             alert("该条记录已存在。");
             return false;
           }
-          state.hatersDoubtersLog.unshift(p);
+          insertRestoredListItem(state.hatersDoubtersLog, p, m.index);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "successCriteria") {
           if (!Array.isArray(state.successCriteria)) state.successCriteria = [];
@@ -167511,9 +167611,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           }
           state.successCriteria.push(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "weeklyPlan") {
           const wk = m.weekKey || getWeeklyPlanViewSprintStartKey();
@@ -167541,9 +167639,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           }
           saveWeeklyPlanTasksForWeek(merged, wk);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "weeklyPlanMicro") {
           const wk = m.weekKey || getWeeklyPlanViewSprintStartKey();
@@ -167564,9 +167660,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           saveWeeklyPlanTasksForWeek(tasks, wk);
           syncAllWeeklyPlanMirrorsForWeek(wk);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "projectTask") {
           const pk = m.projectKey || "quoteApp";
@@ -167576,22 +167670,18 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             alert("该项目列表中已存在相同条目。");
             return false;
           }
-          state.projectTasks[pk].unshift(p);
+          insertRestoredListItem(state.projectTasks[pk], p, m.index);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "kineticCountdown") {
           if (listHasId(state.kineticCountdowns, p.id)) {
             alert("倒计时列表中已存在相同条目。");
             return false;
           }
-          state.kineticCountdowns.unshift(p);
+          insertRestoredListItem(state.kineticCountdowns, p, m.index);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "readingPlanBook") {
           ensureReadingPlan();
@@ -167604,15 +167694,14 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             alert("阅读计划列表中已存在相同书目。");
             return false;
           }
-          state.readingPlan.books.unshift(normalized);
+          stampTrashRestorePayload(normalized);
+          insertRestoredListItem(state.readingPlan.books, normalized, m.index);
           clearSyncTombstone(normalized.id);
           coerceIdRecordList(normalized.chapters).forEach(function (ch) {
             if (ch && ch.id != null) clearSyncTombstone(ch.id);
           });
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "readingPlanChapter") {
           const bookId = m.bookId;
@@ -167635,12 +167724,11 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             alert("该书目下已存在相同章节。");
             return false;
           }
+          stampTrashRestorePayload(normalized);
           book.chapters.push(normalized);
           clearSyncTombstone(normalized.id);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "dailyWinTomorrowRef") {
           const dk = m.targetDateKey;
@@ -167655,9 +167743,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           }
           list.push(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "anniversaryTw020Task") {
           normalizeAnniversaryTw020State();
@@ -167672,9 +167758,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ensureAnniversaryTwModuleUi(state.anniversaryTw020);
           clearAnniversaryTwTrashTombstones(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "anniversaryTw020Sub") {
           normalizeAnniversaryTw020State();
@@ -167691,9 +167775,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           task.subs.push(p);
           clearAnniversaryTwTrashTombstones(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "anniversaryTw021Task") {
           normalizeAnniversaryTw021State();
@@ -167707,9 +167789,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ensureAnniversaryTwModuleUi(state.anniversaryTw021);
           clearAnniversaryTwTrashTombstones(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "anniversaryTw021Sub") {
           normalizeAnniversaryTw021State();
@@ -167726,9 +167806,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           task.subs.push(p);
           clearAnniversaryTwTrashTombstones(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "anniversaryTw022Task") {
           normalizeAnniversaryTw022State();
@@ -167742,9 +167820,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           ensureAnniversaryTwModuleUi(state.anniversaryTw022);
           clearAnniversaryTwTrashTombstones(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         if (sl === "anniversaryTw022Sub") {
           normalizeAnniversaryTw022State();
@@ -167761,9 +167837,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
           task.subs.push(p);
           clearAnniversaryTwTrashTombstones(p);
           okRemoveTrash();
-          saveState();
-          render();
-          return true;
+          return await commitTrashRestoreAfterInsert(ent);
         }
         /* 动态周期 tw023+：按 sourceList 写回对应 anniversaryTwNNN，禁止落到 #20/#21/#22 */
         const dynAnnivTask = String(sl || "").match(/^anniversaryTw(\d+)Task$/);
@@ -167786,9 +167860,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
               ensureAnniversaryTwModuleUi(dynMod);
               clearAnniversaryTwTrashTombstones(p);
               okRemoveTrash();
-              saveState();
-              render();
-              return true;
+          return await commitTrashRestoreAfterInsert(ent);
             }
             const parentTask = getAnniversaryTwWeekTasks(dynKey, m.weekNum).find((x) => x.id === m.taskId);
             if (!parentTask) {
@@ -167803,9 +167875,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             parentTask.subs.push(p);
             clearAnniversaryTwTrashTombstones(p);
             okRemoveTrash();
-            saveState();
-            render();
-            return true;
+          return await commitTrashRestoreAfterInsert(ent);
           }
         }
         if (sl === "rule100Card") {
@@ -167826,9 +167896,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             state.ruleOf100[key] = deepCloneForTrash(m.entrySnapshot) || {};
             clearRule100CardKeyTombstone(key);
             okRemoveTrash();
-            saveState();
-            render();
-            return true;
+          return await commitTrashRestoreAfterInsert(ent);
           }
           if (m.restoreMode === "clearSlot") {
             if (!state.ruleOf100[key] || typeof state.ruleOf100[key] !== "object") {
@@ -167837,9 +167905,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
             }
             Object.assign(state.ruleOf100[key], deepCloneForTrash(m.previousEntry) || {});
             okRemoveTrash();
-            saveState();
-            render();
-            return true;
+          return await commitTrashRestoreAfterInsert(ent);
           }
           alert("该 Rule of 100 删除记录无法自动恢复。");
           return false;
@@ -167848,10 +167914,91 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         return false;
       } catch (err) {
         console.warn("restoreTrashEntry", err);
-        alert("恢复失败。");
+        alert("恢复失败，记录仍留在垃圾箱。");
         return false;
+      } finally {
+        trashRestoreInFlightId = "";
       }
     }
+
+    function undoTrashRestoreInsert(ent) {
+      if (!ent || !ent.payload) return;
+      const sl = ent.sourceList;
+      const p = ent.payload;
+      const id = p.id;
+      const m = ent.meta || {};
+      function dropId(arr) {
+        if (!Array.isArray(arr) || id == null) return arr;
+        return arr.filter(function (x) { return !(x && x.id === id); });
+      }
+      if (sl === "done") state.done = dropId(state.done);
+      else if (sl === "memo") state.memo = dropId(state.memo);
+      else if (sl === "closedList") state.closedList = dropId(state.closedList);
+      else if (sl === "dailyWin") state.dailyWin = dropId(state.dailyWin);
+      else if (sl === "stopDoing") state.stopDoing = dropId(state.stopDoing);
+      else if (sl === "notToDo") state.notToDo = dropId(state.notToDo);
+      else if (sl === "hatersDoubtersLog") state.hatersDoubtersLog = dropId(state.hatersDoubtersLog);
+      else if (sl === "successCriteria") state.successCriteria = dropId(state.successCriteria);
+      else if (sl === "kineticCountdown") state.kineticCountdowns = dropId(state.kineticCountdowns);
+      else if (sl === "projectTask") {
+        const pk = m.projectKey || "quoteApp";
+        if (state.projectTasks && Array.isArray(state.projectTasks[pk])) {
+          state.projectTasks[pk] = dropId(state.projectTasks[pk]);
+        }
+      }
+      if (id != null) recordSyncTombstone(id);
+    }
+
+    async function commitTrashRestoreAfterInsert(ent) {
+      try {
+        await persistTrashRestoreNow("trash-restore");
+      } catch (persistErr) {
+        console.warn("restoreTrashEntry persist", persistErr);
+        undoTrashRestoreInsert(ent);
+        try { saveState(); } catch (_undoSave) {}
+        alert("恢复失败，记录仍留在垃圾箱。");
+        render();
+        return false;
+      }
+      const trashId = ent && ent.id != null ? String(ent.id) : "";
+      const cur = state.trash.findIndex(function (x) {
+        return x && String(x.id) === trashId;
+      });
+      if (trashId) recordSyncTombstone(trashId);
+      if (cur !== -1) state.trash.splice(cur, 1);
+      try {
+        await persistTrashRestoreNow("trash-restore-commit");
+      } catch (commitErr) {
+        console.warn("restoreTrashEntry trash commit", commitErr);
+        if (ent) state.trash.splice(Math.min(Math.max(cur, 0), state.trash.length), 0, ent);
+        alert("任务已写回，但垃圾箱记录未能确认移除。请刷新后核对，不要重复点恢复。");
+        render();
+        return false;
+      }
+      if (
+        ent &&
+        ent.sourceList === "done" &&
+        ent.payload &&
+        typeof notifyAliyunDoneRealUpsert === "function"
+      ) {
+        try { notifyAliyunDoneRealUpsert("trash-restore", ent.payload); } catch (_doneRestoreUp) {}
+      }
+      if (
+        ent &&
+        (ent.sourceList === "weeklyPlan" || ent.sourceList === "weeklyPlanMicro") &&
+        typeof notifyAliyunSprintRealForTaskId === "function"
+      ) {
+        try {
+          const taskId = ent.sourceList === "weeklyPlan"
+            ? ent.payload && ent.payload.id
+            : ent.meta && ent.meta.taskId;
+          if (taskId) notifyAliyunSprintRealForTaskId(taskId, "trash-restore");
+        } catch (_sprintRestoreUp) {}
+      }
+      render();
+      return true;
+    }
+
 
     function deleteTrashEntryForever(trashId) {
       purgeExpiredTrash();
@@ -169646,7 +169793,10 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
       const ts = tombstones && typeof tombstones === "object" ? tombstones : {};
       return (Array.isArray(arr) ? arr : []).filter(function (m) {
         if (!m || m.id == null) return false;
-        return !Object.prototype.hasOwnProperty.call(ts, weeklyPlanMicroTombstoneId(m.id));
+        const microKey = weeklyPlanMicroTombstoneId(m.id);
+        const tombAt = Math.max(Number(ts[microKey]) || 0, Number(ts[String(m.id)]) || 0);
+        if (!(tombAt > 0)) return true;
+        return syncTombstoneBeatenByRecord(m, tombAt);
       });
     }
 
@@ -195597,7 +195747,7 @@ function scheduleAliyunSprintRealSync(reason, mutation) {
         sourceList: listName,
         originalId: task.id,
         payload: deepCloneForTrash(task),
-        meta: {}
+        meta: { index: idx }
       });
       if (listName === "done") {
         if (task.dailyWinTomorrowMeta && task.dailyWinTomorrowMeta.targetDateKey) {
