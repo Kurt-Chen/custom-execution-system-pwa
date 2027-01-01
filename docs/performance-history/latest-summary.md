@@ -1,9 +1,9 @@
 # 最近一次体检摘要
 
-- 时间: 2027-01-01T07:11:43.387Z
+- 时间: 2027-01-01T19:48:35.232Z
 - 模式: monthly
 - 判定: **PASS**
-- 缓存: exec-system-pwa-v20270101r
+- 缓存: exec-system-pwa-v20270101s
 - 黄金参照: golden-v1（只读）
 - 需人工: 否
 - 不可验证项: aliyun_monthly_bill_cny, true_dual_device_sync, github_actions_schedule_disabled_status, physical_device, long_run_memory_leak
